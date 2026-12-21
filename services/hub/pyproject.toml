@@ -1,0 +1,51 @@
+[build-system]
+requires = ["hatchling>=1.25"]
+build-backend = "hatchling.build"
+
+[project]
+name = "proton-photo-hub"
+version = "0.1.0"
+description = "Local-first AI hub for encrypted Proton Photos libraries"
+requires-python = ">=3.12"
+dependencies = [
+    "fastapi>=0.115",
+    "uvicorn[standard]>=0.32",
+    "pydantic-settings>=2.6",
+    "sqlite-vec>=0.1.6",
+    "pillow>=11.0",
+    "numpy>=2.0",
+    "httpx>=0.28",
+    "scikit-learn>=1.5",
+]
+
+[project.optional-dependencies]
+ml = [
+    "transformers>=4.48",
+    "sentence-transformers[image]>=6.1",
+    "torch>=2.5",
+    "insightface>=0.7.3",
+    "onnxruntime>=1.20",
+    "rapidocr>=2.0",
+]
+
+[project.scripts]
+proton-photo-hub = "proton_photo_hub.cli:main"
+
+[dependency-groups]
+dev = [
+    "pytest>=8.3",
+    "pytest-asyncio>=0.24",
+    "ruff>=0.8",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/proton_photo_hub"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"

@@ -1,0 +1,32 @@
+# Environment & secrets
+.env
+.env.*
+!.env.example
+
+# Local runtime data, caches, vector DBs, and downloaded ML models
+data/
+models/
+*.sqlite
+*.sqlite3
+*.sqlite-*
+*.db
+*.onnx
+*.gguf
+
+# Node / TypeScript / Bun
+node_modules/
+dist/
+build/
+.turbo/
+
+# Python / uv
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# OS & editor
+.DS_Store
+Thumbs.db

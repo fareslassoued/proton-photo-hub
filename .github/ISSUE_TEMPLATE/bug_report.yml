@@ -1,0 +1,83 @@
+name: Bug report
+description: Report a reproducible problem with Proton Photo Hub.
+title: "[Bug]: "
+labels:
+  - bug
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for helping improve Proton Photo Hub!
+
+        **Privacy reminder:** Never attach real Proton credentials, session
+        files, Pairing Tokens, cookies, `.env` files, personal media, real
+        names, personal email addresses, or local network IP addresses.
+        Redact logs and use synthetic examples.
+  - type: checkboxes
+    id: privacy-check
+    attributes:
+      label: Privacy check
+      options:
+        - label: I removed all personal data, credentials, tokens, cookies, and personal media from this report.
+          required: true
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: Describe the bug and what you expected to happen instead.
+      placeholder: A clear and concise description of the problem.
+    validations:
+      required: true
+  - type: textarea
+    id: steps-to-reproduce
+    attributes:
+      label: Steps to reproduce
+      description: Provide minimal, deterministic steps. Mention whether you used local_folder or Proton source and stub or real ML mode.
+      placeholder: |
+        1. Start the hub with ...
+        2. Open ...
+        3. Click ...
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant logs or error output
+      description: Redact secrets, tokens, session paths, personal filenames, and personal data before pasting.
+      render: shell
+    validations:
+      required: false
+  - type: input
+    id: version
+    attributes:
+      label: Version or commit
+      description: Release version (for example 0.1.0) or commit SHA.
+    validations:
+      required: true
+  - type: dropdown
+    id: install-method
+    attributes:
+      label: Installation method
+      options:
+        - uv run along with npm build (native)
+        - systemd --user
+        - Docker Compose (CPU)
+        - Docker Compose (NVIDIA GPU)
+        - Other
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Environment
+      description: OS, Python and Node versions, browser, and GPU/CUDA details if relevant.
+      placeholder: "Example: Ubuntu 24.04, Python 3.12, Node 24, CPU only, Firefox"
+    validations:
+      required: true
+  - type: textarea
+    id: additional-context
+    attributes:
+      label: Additional context
+      description: Screenshots with personal data removed, related issues, or logs.
+    validations:
+      required: false

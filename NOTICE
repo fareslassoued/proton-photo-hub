@@ -1,0 +1,90 @@
+Proton Photo Hub
+Copyright 2026 Proton Photo Hub Contributors
+
+This product is licensed under the Apache License, Version 2.0. See the LICENSE
+file for the full license text.
+
+================================================================================
+UNOFFICIAL COMMUNITY PROJECT DISCLAIMER
+================================================================================
+
+Proton Photo Hub is an unofficial, independent community project. It is NOT
+affiliated with, endorsed by, or sponsored by Proton AG.
+
+"Proton", "Proton Drive", "Proton Photos", and related marks are trademarks of
+Proton AG. All other product names, trademarks, and registered trademarks are
+the property of their respective owners and are used for identification purposes
+only.
+
+Proton Photo Hub accesses Proton Drive Photos strictly read-only through the
+publicly published Proton JavaScript SDK packages pinned by the user or by this
+repository. It does not modify, upload, delete, or otherwise write to a Proton
+account.
+
+================================================================================
+THIRD-PARTY RUNTIME ML MODEL WEIGHTS
+================================================================================
+
+This repository does not bundle or redistribute ML model weights. Optional
+"real" ML mode downloads third-party weights onto the user's own machine at
+runtime and caches them locally. Those weights remain subject to their own
+upstream licenses and terms of use, which are separate from this project's
+Apache-2.0 license:
+
+1. EmbeddingGemma 2 (model identifier: google/embeddinggemma-2)
+   - Used for local multimodal semantic embeddings (text queries, document/OCR
+     text, and photo/video preview thumbnails).
+   - Governed by the Gemma Terms of Use
+     (https://ai.google.dev/gemma/terms) and the Gemma Prohibited Use Policy.
+   - Review those terms before downloading or using the weights.
+
+2. InsightFace "buffalo_l" (RetinaFace detection + ArcFace 512-d embeddings)
+   - Used for local Face Detection and biometric embeddings.
+   - InsightFace model weights are distributed by the InsightFace project for
+     non-commercial research purposes only. They are not licensed for
+     commercial use or redistribution under this project's license.
+   - Review the InsightFace project's model licenses and terms before
+     downloading or using the weights, and do not redistribute the weights with
+     this project.
+
+3. RapidOCR / PaddleOCR (PP-OCR models served through ONNX Runtime)
+   - Used only for optional local text extraction (OCR), which is paused by
+     default (HUB_OCR_ENABLED=false).
+   - RapidOCR is licensed under the Apache License, Version 2.0.
+   - The underlying PP-OCR detection and recognition models and PaddleOCR
+     tooling are published by the PaddlePaddle/PaddleOCR project under the
+     Apache License, Version 2.0.
+   - Review upstream licenses and model notices before enabling OCR or
+     redistributing any downloaded model files.
+
+Users are responsible for complying with all applicable third-party license
+terms and terms of use when enabling the optional real ML backend.
+
+================================================================================
+RUNTIME SDK ACKNOWLEDGMENT
+================================================================================
+
+The optional Proton Connector sidecar integrates with the official Proton
+TypeScript SDK packages published on npm:
+
+- @protontech/drive-sdk
+- @protontech/crypto
+
+These packages are third-party dependencies installed separately from npm and
+are not part of this repository's source code. They remain governed by their
+own upstream licenses, notices, and terms. Note that `@protontech/crypto` is
+licensed under GPL-3.0 and transitive `@protontech/openpgp` under LGPL-3.0+,
+which is relevant if you redistribute pre-built container images that bundle
+`services/proton-connector/node_modules`. Their use here is limited to
+read-only access to a user's own Proton Photos library via the public SDK
+surface.
+
+================================================================================
+OTHER THIRD-PARTY DEPENDENCIES
+================================================================================
+
+This project also depends on open-source packages including Python (FastAPI,
+Uvicorn, Pydantic, Pillow, NumPy, scikit-learn, sqlite-vec, HTTPX), Node.js 24,
+TypeScript, React, Vite, Vitest, and their transitive dependencies. Those
+packages are not vendored in this repository and remain subject to their own
+respective licenses.

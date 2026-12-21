@@ -1,0 +1,56 @@
+name: Feature request
+description: Suggest an idea or improvement for Proton Photo Hub.
+title: "[Feature]: "
+labels:
+  - enhancement
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for sharing an idea!
+
+        **Privacy reminder:** Never include real credentials, tokens, cookies,
+        session files, `.env` contents, personal media, real names, personal
+        email addresses, or local network IP addresses in this request.
+  - type: checkboxes
+    id: privacy-check
+    attributes:
+      label: Privacy check
+      options:
+        - label: I removed all personal data, credentials, tokens, cookies, and personal media from this request.
+          required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or use case
+      description: What problem would this solve? Which workflow or device is affected?
+    validations:
+      required: true
+  - type: textarea
+    id: proposed-solution
+    attributes:
+      label: Proposed solution
+      description: Describe the behavior or feature you would like to see.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+      description: Any workarounds or alternative approaches you have considered.
+    validations:
+      required: false
+  - type: textarea
+    id: scope
+    attributes:
+      label: Scope and constraints
+      description: Does this affect sync, local ML/indexing, search, grouping, LAN API, Web UI, or deployment? Keep local-first privacy and read-only Proton access in mind.
+    validations:
+      required: false
+  - type: textarea
+    id: additional-context
+    attributes:
+      label: Additional context
+      description: Mockups, links to related OpenSpec changes, or other details.
+    validations:
+      required: false

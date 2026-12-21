@@ -1,0 +1,59 @@
+services:
+  proton-photo-hub:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        # Set INSTALL_ML=true (or run `INSTALL_ML=true docker compose build`) for real ML.
+        INSTALL_ML: ${INSTALL_ML:-false}
+    image: proton-photo-hub:0.1.0
+    container_name: proton-photo-hub
+    restart: unless-stopped
+    ports:
+      # Default: host loopback only. See docs/deployment.md for Tailscale/LAN access.
+      - "127.0.0.1:8787:8787"
+    environment:
+      HUB_HOST: 0.0.0.0
+      HUB_DATA_DIR: /data
+      # If your .env sets HUB_SOURCE_MODE=local_folder, also uncomment
+      # HUB_LOCAL_FOLDER_PATH and the ./sample-photos volume below (or set
+      # HUB_SOURCE_MODE=proton in .env).
+      HUB_SOURCE_MODE: ${HUB_SOURCE_MODE:-proton}
+      # Matches INSTALL_ML=false default. Set both INSTALL_ML=true and
+      # HUB_ML_BACKEND=real together for real local ML.
+      HUB_ML_BACKEND: ${HUB_ML_BACKEND:-stub}
+      HUB_ML_DEVICE: ${HUB_ML_DEVICE:-auto}
+      HUB_OCR_ENABLED: ${HUB_OCR_ENABLED:-false}
+      HUB_INDEX_VIDEO_THUMBNAILS: ${HUB_INDEX_VIDEO_THUMBNAILS:-true}
+      # Optional for local-folder mode (mount a folder read-only and set paths):
+      # HUB_LOCAL_FOLDER_PATH: /sample-photos
+      # Add any other HUB_* settings from .env.example here or via an env_file.
+      # CONNECTOR_SESSION_KEY: change-me-to-a-long-random-secret
+    volumes:
+      # Owned by uid/gid 10001 (the non-root `app` user inside the image):
+      #   mkdir -p data model-cache insightface-cache && chmod 700 data && sudo chown -R 10001:10001 data model-cache insightface-cache
+      - ./data:/data
+      - ./model-cache:/home/app/.cache
+      - ./insightface-cache:/home/app/.insightface
+      # - ./sample-photos:/sample-photos:ro  # local_folder mode only
+    #
+    # ---- LAN / Tailscale access (commented example) ------------------------
+    # For direct Pairing Token access over Tailscale's WireGuard tunnel or a
+    # trusted LAN, bind to your Tailscale IP or 0.0.0.0 firewalled to tailscale0
+    # / trusted LAN (never expose to the public internet). Naive proxying to
+    # 127.0.0.1:8787 breaks loopback/Host/Origin checks; see docs/deployment.md.
+    # ports:
+    #   - "<tailscale-ip>:8787:8787"
+    #   # or (with host firewall restricting port 8787 to lo and tailscale0):
+    #   # - "0.0.0.0:8787:8787"
+    #
+    # ---- NVIDIA GPU passthrough (commented example) ------------------------
+    # Requires the NVIDIA Container Toolkit, a GPU build (`INSTALL_ML=true`), and
+    # matching host driver. Uncomment after building with the ML extra:
+    # deploy:
+    #   resources:
+    #     reservations:
+    #       devices:
+    #         - driver: nvidia
+    #           count: all
+    #           capabilities: [gpu]
