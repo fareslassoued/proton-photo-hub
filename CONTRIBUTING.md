@@ -75,13 +75,14 @@ weights out of commits (they are gitignored).
 Run these before opening a pull request (matches CI):
 
 ```bash
-# Hub: lint + tests
+# Proton Connector: typecheck + build + tests (build first so hub supervisor tests find dist/)
+npm --prefix services/proton-connector run typecheck
+npm --prefix services/proton-connector run build
+npm --prefix services/proton-connector test
+
+# Hub: lint + tests (requires built proton-connector dist/ for launcher tests)
 uv run --directory services/hub ruff check src tests
 uv run --directory services/hub pytest
-
-# Proton Connector: typecheck + tests
-npm --prefix services/proton-connector run typecheck
-npm --prefix services/proton-connector test
 
 # Web: tests + production build
 npm --prefix web test

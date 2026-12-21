@@ -20,6 +20,19 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      - name: Set up Node.js 24 (for connector supervisor test)
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: services/proton-connector/package-lock.json
+
+      - name: Install proton-connector dependencies (for supervisor test)
+        run: npm --prefix services/proton-connector ci
+
+      - name: Build proton-connector (for supervisor test)
+        run: npm --prefix services/proton-connector run build
+
       - name: Set up uv
         uses: astral-sh/setup-uv@v5
         with:
@@ -61,6 +74,9 @@ jobs:
 
       - name: Typecheck
         run: npm run typecheck
+
+      - name: Build
+        run: npm run build
 
       - name: Test
         run: npm test

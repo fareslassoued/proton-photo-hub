@@ -102,7 +102,9 @@ def test_cli_parser_accepts_serve_options() -> None:
     assert args.web_dist == Path("/tmp/dist")
 
 
-def test_connector_supervisor_preserves_existing_path(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_connector_supervisor_preserves_existing_path(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
     captured_env: dict[str, str] = {}
 
     class _FakeProc:
@@ -121,13 +123,18 @@ def test_connector_supervisor_preserves_existing_path(monkeypatch: pytest.Monkey
         captured_env.update(env)
         return _FakeProc()
 
+    connector_dir = tmp_path / "proton-connector"
+    entry = connector_dir / "dist" / "src" / "index.js"
+    entry.parent.mkdir(parents=True)
+    entry.write_text("// stub connector entrypoint\n", encoding="utf-8")
+
     monkeypatch.setenv("PATH", "/home/user/.nvm/versions/node/v24/bin:/usr/bin")
     monkeypatch.setattr("proton_photo_hub.supervisor.subprocess.Popen", _fake_popen)
     monkeypatch.setattr(
         "proton_photo_hub.supervisor.httpx.get",
         lambda url, timeout=0.5: httpx.Response(200, json={"status": "ok"}),
     )
-    supervisor = ConnectorSupervisor(connector_dir=CONNECTOR_DIR, data_dir=Path("/tmp/hub-data"))
+    supervisor = ConnectorSupervisor(connector_dir=connector_dir, data_dir=Path("/tmp/hub-data"))
     try:
         supervisor.start()
         assert "/home/user/.nvm/versions/node/v24/bin" in captured_env["PATH"]

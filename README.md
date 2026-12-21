@@ -1,25 +1,138 @@
+<div align="center">
+
 # Proton Photo Hub
 
-> **Unofficial community project:** Proton Photo Hub is not affiliated with,
-> endorsed by, or sponsored by Proton AG. Proton Drive, Proton Photos, and
-> Proton are trademarks of Proton AG. This project reads your own library
-> strictly read-only through Proton's published SDK.
+**A local-first, privacy-respecting AI hub for encrypted Proton Drive Photos libraries.**
 
-A local-first, privacy-respecting AI hub for encrypted **Proton Drive Photos** libraries. Keeps Proton Drive as the read-only source of truth, caches thumbnails and local vector indexes on your own PC, streams full-resolution originals on demand through a bounded LRU cache, and exposes a clean `/api/v1/*` LAN API ready for Google TV and smartphone clients.
+Read-only Proton Drive sync, local semantic & face search on your own hardware, cached `Range`-streamed playback, and a cookie-paired LAN API for phones, browsers, and Google TV.
 
-## Highlights
+[![CI](https://github.com/fareslassoued/proton-photo-hub/actions/workflows/ci.yml/badge.svg)](https://github.com/fareslassoued/proton-photo-hub/actions/workflows/ci.yml)
+[![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](LICENSE)
+![Python 3.12](https://img.shields.io/badge/Python-3.12-3776AB?logo=python&logoColor=white)
+![Node.js 24](https://img.shields.io/badge/Node.js-24-339933?logo=node.js&logoColor=white)
+![Privacy: Zero Telemetry](https://img.shields.io/badge/Privacy-Zero%20Telemetry%20%C2%B7%20Read--Only%20Proton-6D28D9)
 
-- **Private local AI:** EmbeddingGemma 2 semantic embeddings and InsightFace `buffalo_l` face embeddings run on your own hardware (optional real ML mode) with deterministic offline stubs for development and tests.
-- **Efficient sync:** Routine 15-minute syncs are incremental and early-stop after unchanged pages; a full deletion/backdated reconciliation runs automatically every 24 hours or on demand via **Full reconcile**.
-- **Smooth playback:** Cached originals are served with HTTP `Range` (`206 Partial Content`) for instant video seeking; cache misses stream into the local LRU cache.
-- **Cookie-backed LAN pairing:** 6-digit single-use PIN/QR pairing sets an `HttpOnly; SameSite=Lax` cookie for paired browsers while non-browser clients use `Authorization: Bearer`. Pairing Tokens are never accepted in URL query parameters and are stored only as hashes.
-- **Browsing at scale:** Paginated and filterable Events with covers, paginated Person photo views, Lightbox Prev/Next/Esc and touch swipe navigation, and server-backed media paging.
-- **Multi-prototype faces:** Up to `HUB_FACE_MAX_PROTOTYPES` diverse prototypes per Person with distinct-Person ambiguity margin checks, plus on-demand **Re-match faces** for existing libraries.
-- **Video thumbnail semantic search:** Video preview thumbnails are embedded for semantic search without bumping `HUB_INDEX_MODEL_VERSION`, while videos stay excluded from face detection and OCR.
-- **Search UX:** Clickable Timeline Tag filter chips, `from:YYYY-MM-DD` / `to:YYYY-MM-DD` date syntax, and inline 1-click **Save as Smart Collection**.
-- **OCR paused by default:** Optional local RapidOCR indexing is opt-in (`HUB_OCR_ENABLED=false` by default).
+[Why Proton Photo Hub](#why-proton-photo-hub) · [UI Tour](#tour-of-the-web-ui) · [How It Works](#how-it-works) · [Quickstart](#quickstart-offline-local-folder-mode) · [Live Proton & AI](#live-proton--real-local-ai-mode) · [LAN Pairing](#lan-device-pairing-google-tv--smartphone-ready) · [Deployment](#deployment)
 
-## Architecture & Docs
+<br />
+
+<img src="docs/assets/demo-walkthrough.gif" alt="Proton Photo Hub walkthrough: Timeline search, Save as Smart Collection, Lightbox face boxes, People & Quick Label, Events, and LAN Pairing" width="900" />
+
+<sub><i>All screenshots and the walkthrough GIF use 100% synthetic demo photos and fictional names — zero real user media.</i></sub>
+
+</div>
+
+> [!NOTE]
+> **Unofficial community project:** Proton Photo Hub is not affiliated with, endorsed by, or sponsored by Proton AG. Proton Drive, Proton Photos, and Proton are trademarks of Proton AG. This project reads your own library **strictly read-only** through Proton's published SDK.
+
+## Why Proton Photo Hub?
+
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <h3>Private Local AI</h3>
+      <p><b>EmbeddingGemma 2</b> (768d text + vision) and <b>InsightFace <code>buffalo_l</code></b> (512d faces) run on your own CPU or CUDA GPU — zero cloud inference, plus deterministic offline stubs for dev and tests.</p>
+    </td>
+    <td width="50%" valign="top">
+      <h3>Isolated Read-Only Sidecar</h3>
+      <p>A dedicated Node 24 TypeScript sidecar wraps <code>@protontech/drive-sdk</code> read-only behind a per-launch <code>X-Connector-Secret</code>, storing sessions in your OS keyring (or AES-256-GCM fallback).</p>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <h3>Thumbnails-First &amp; Fast Playback</h3>
+      <p>15-minute incremental syncs early-stop on unchanged pages (with 24h or on-demand <b>Full reconcile</b>). Originals stream on demand into a bounded LRU cache served with HTTP <code>206 Partial Content</code>.</p>
+    </td>
+    <td width="50%" valign="top">
+      <h3>Hybrid Search &amp; Smart Collections</h3>
+      <p>Combine natural language, People, clickable Tag chips, video thumbnail search, <code>from:</code>/<code>to:</code> dates, and recurring rules (<i>weekends</i>, <i>16th of every month</i>) — then 1-click <b>Save as Smart Collection</b>.</p>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <h3>Multi-Prototype Faces</h3>
+      <p>Up to <code>HUB_FACE_MAX_PROTOTYPES</code> diverse prototypes per Person with distinct-Person margin checks, interactive Lightbox face boxes, <b>Quick Label</b> onboarding, aliases, splits, merges, and <b>Re-match faces</b>.</p>
+    </td>
+    <td width="50%" valign="top">
+      <h3>Secure LAN &amp; Tailnet Pairing</h3>
+      <p>6-digit single-use PIN/QR pairing issues an <code>HttpOnly; SameSite=Lax</code> cookie for browsers (or <code>Authorization: Bearer</code> for API clients) with CSRF checks, no query tokens, and instant revoke.</p>
+    </td>
+  </tr>
+</table>
+
+<sub>Optional local RapidOCR document indexing is built in and <b>paused by default</b> (<code>HUB_OCR_ENABLED=false</code>).</sub>
+
+## Tour of the Web UI
+
+<table>
+  <tr>
+    <td width="50%" align="center" valign="top">
+      <img src="docs/assets/ui-timeline-search.png" alt="Timeline hybrid natural-language search with parsed chips and Save as Smart Collection" width="100%" /><br />
+      <b>Timeline &amp; Hybrid Search</b><br />
+      <sub>Natural-language parsing (<code>Elena beach 2025</code>), People &amp; Tag chips, video thumbnail search, and inline <b>Save as Smart Collection</b>.</sub>
+    </td>
+    <td width="50%" align="center" valign="top">
+      <img src="docs/assets/ui-lightbox-faces.png" alt="Lightbox viewer showing full-resolution status bar and interactive gold face detection boxes" width="100%" /><br />
+      <b>Lightbox &amp; Face Tagging</b><br />
+      <sub>On-demand full-resolution status bar, Prev/Next/Esc &amp; swipe navigation, EXIF/tags, and clickable face boxes for tagging or splitting.</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" align="center" valign="top">
+      <img src="docs/assets/ui-people.png" alt="People and Face Onboarding view with named people, aliases, Re-match faces, Quick Label, and unnamed clusters" width="100%" /><br />
+      <b>People &amp; Quick Label</b><br />
+      <sub>Multi-prototype People cards with aliases, merge/inspect pagination, <b>Re-match faces</b>, and fastest-first unnamed cluster review.</sub>
+    </td>
+    <td width="50%" align="center" valign="top">
+      <img src="docs/assets/ui-events.png" alt="Events page showing auto-grouped trips with 16:9 cover thumbnails and date spans" width="100%" /><br />
+      <b>Auto-Grouped Events</b><br />
+      <sub>Paginated, year- and title-filterable Events with 16:9 cover thumbnails, editable custom titles, and date ranges.</sub>
+    </td>
+  </tr>
+</table>
+
+<details>
+  <summary><b>Settings, Sync &amp; 6-Digit LAN Pairing</b></summary>
+  <br />
+  <div align="center">
+    <img src="docs/assets/ui-settings-pairing.png" alt="Settings page showing sync status, LRU cache, paired device, 6-digit pairing PIN with countdown, and QR payload" width="900" />
+  </div>
+  <p align="center"><sub>Host-PC admin console (loopback-only): Proton sign-in, incremental sync &amp; full reconcile, original media LRU cache, OCR status, and short-lived 6-digit PIN + QR payload with live expiry countdown.</sub></p>
+</details>
+
+## How It Works
+
+```mermaid
+flowchart LR
+  proton["Proton Drive Photos<br/>(Encrypted, Read-Only)"]
+  sidecar["Proton Connector Sidecar<br/>(Node 24 / TypeScript)<br/>X-Connector-Secret + Keyring"]
+  subgraph hub["Proton Photo Hub Core (Python 3.12 / FastAPI)"]
+    sync["Incremental Sync &amp;<br/>24h Full Reconcile"]
+    ml["Local AI Pipeline<br/>EmbeddingGemma 2 + buffalo_l"]
+    db[("SQLite WAL + sqlite-vec<br/>768d Scene / 512d Faces")]
+    cache[("Bounded LRU Cache<br/>Thumbnails + Originals")]
+  end
+  host["Host PC Web UI<br/>(Loopback Admin)"]
+  lan["Paired LAN / Tailnet Devices<br/>(Phones, Browsers, Google TV)"]
+
+  proton -- "HTTPS (read-only SDK)" --> sidecar
+  sidecar -- "Loopback IPC" --> sync
+  sync --> ml
+  ml --> db
+  sync --> cache
+  db --> host
+  cache -- "HTTP Range 206" --> host
+  db --> lan
+  cache -- "Cookie / Bearer" --> lan
+```
+
+### Monorepo Layout
+
+- `services/hub/` — Python 3.12 (`uv`) FastAPI core, single-writer SQLite WAL + `sqlite-vec` (768d semantic + 512d biometric face embeddings), ML pipeline, search/grouping services, sidecar supervisor, and `proton-photo-hub` CLI launcher.
+- `services/proton-connector/` — Isolated Node 24 / TypeScript loopback sidecar wrapping `@protontech/drive-sdk` and `@protontech/crypto` read-only (`x-pm-appversion: external-drive-protonphotohub@0.1.0`), protected by a per-launch `X-Connector-Secret` and backed by the OS keyring with an AES-256-GCM encrypted-file fallback.
+- `web/` — Vite + React + TypeScript PC web interface (Timeline + Hybrid Smart Search, Tag chips, Save as Smart Collection, interactive Lightbox face tagging, People + Quick Label onboarding + Re-match faces, Collections/Smart Collections, Events, Settings & LAN Pairing).
+
+### Architecture & Docs
 
 - **Domain Glossary**: [`CONTEXT.md`](CONTEXT.md)
 - **Agent Guide**: [`AGENTS.md`](AGENTS.md)
@@ -29,12 +142,6 @@ A local-first, privacy-respecting AI hub for encrypted **Proton Drive Photos** l
 - **Research**: [`docs/research/2026-12-20-proton-photos-local-ai.md`](docs/research/2026-12-20-proton-photos-local-ai.md)
 - **Deployment Guide**: [`docs/deployment.md`](docs/deployment.md) — native `systemd --user`, Tailscale WireGuard/LAN access, Docker Compose CPU/GPU, backups, and hardening
 - **Governance & Legal**: [`LICENSE`](LICENSE) (Apache-2.0), [`NOTICE`](NOTICE), [`SECURITY.md`](SECURITY.md), [`CONTRIBUTING.md`](CONTRIBUTING.md), [`CODE_OF_CONDUCT.md`](CODE_OF_CONDUCT.md), [`CHANGELOG.md`](CHANGELOG.md)
-
-### Monorepo Layout
-
-- `services/hub/` — Python 3.12 (`uv`) FastAPI core, single-writer SQLite WAL + `sqlite-vec` (768d semantic + 512d biometric face embeddings), ML pipeline, search/grouping services, sidecar supervisor, and `proton-photo-hub` CLI launcher.
-- `services/proton-connector/` — Isolated Node 24 / TypeScript loopback sidecar wrapping `@protontech/drive-sdk` and `@protontech/crypto` read-only (`x-pm-appversion: external-drive-protonphotohub@0.1.0`), protected by a per-launch `X-Connector-Secret` and backed by the OS keyring with an AES-256-GCM encrypted-file fallback.
-- `web/` — Vite + React + TypeScript PC web interface (Timeline + Hybrid Smart Search, Tag chips, Save as Smart Collection, interactive Lightbox face tagging, People + Quick Label onboarding + Re-match faces, Collections/Smart Collections, Events, Settings & LAN Pairing).
 
 ## Prerequisites
 
@@ -116,10 +223,12 @@ Pre-built deployment recipes live in [`docs/deployment.md`](docs/deployment.md):
 ## Verification Commands
 
 ```bash
+# Build proton-connector first on a fresh checkout so hub supervisor tests find dist/
+npm --prefix services/proton-connector run typecheck
+npm --prefix services/proton-connector run build
+npm --prefix services/proton-connector test
 uv run --directory services/hub ruff check src tests
 uv run --directory services/hub pytest
-npm --prefix services/proton-connector run typecheck
-npm --prefix services/proton-connector test
 npm --prefix web test
 npm --prefix web run build
 ```
