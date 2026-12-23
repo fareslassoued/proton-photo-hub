@@ -107,10 +107,38 @@ export function TimelinePage() {
   const [placesExpanded, setPlacesExpanded] = useState(false);
   const [years, setYears] = useState<api.YearCount[]>([]);
   const [memories, setMemories] = useState<api.MemoriesResponse | null>(null);
+  const [appendExhausted, setAppendExhausted] = useState(false);
   const searchRequestIdRef = useRef(0);
+  const yearsRequestIdRef = useRef(0);
   const loadingRef = useRef(false);
   const loadingMoreRef = useRef(false);
   const loadMoreSentinelRef = useRef<HTMLDivElement | null>(null);
+  const activeSearchRef = useRef<{
+    q: string;
+    personIds: number[];
+    tags: string[];
+    placeQuery: string;
+    hasText: boolean;
+    mediaType: string;
+    dateFrom: string;
+    dateTo: string;
+  }>({
+    q: "",
+    personIds: [],
+    tags: [],
+    placeQuery: "",
+    hasText: false,
+    mediaType: "",
+    dateFrom: "",
+    dateTo: "",
+  });
+
+  function resolvePlaceQueryValue(label: string, placesList: api.SearchPlaceCount[]): string {
+    const trimmed = label.trim();
+    if (!trimmed) return "";
+    const match = placesList.find((item) => item.label === trimmed);
+    return (match?.city?.trim() || match?.country?.trim() || trimmed);
+  }
 
   useEffect(() => {
     if (!smartNotice) return;
@@ -147,11 +175,14 @@ export function TimelinePage() {
   }, []);
 
   const loadYears = useCallback(async (mediaTypeValue: string) => {
+    const requestId = ++yearsRequestIdRef.current;
     try {
       if (typeof api.listMediaYears !== "function") return;
       const data = await api.listMediaYears(mediaTypeValue || undefined);
+      if (requestId !== yearsRequestIdRef.current) return;
       setYears(Array.isArray(data?.years) ? data.years : []);
     } catch {
+      if (requestId !== yearsRequestIdRef.current) return;
       setYears([]);
     }
   }, []);
@@ -185,6 +216,29 @@ export function TimelinePage() {
       if (isAppend) {
         if (loadingRef.current || loadingMoreRef.current) return;
       }
+      const effectiveParams = isAppend
+        ? activeSearchRef.current
+        : {
+            q: override?.q ?? query,
+            personIds: override?.personIds ?? selectedPersonIds,
+            tags: override?.tags ?? selectedTags,
+            placeQuery:
+              override?.place !== undefined
+                ? override.place
+                : resolvePlaceQueryValue(selectedPlace, places),
+            hasText: override?.hasText ?? hasTextOnly,
+            mediaType: override?.mediaType ?? mediaType,
+            dateFrom: override?.dateFrom ?? dateFrom,
+            dateTo: override?.dateTo ?? dateTo,
+          };
+      if (!isAppend) {
+        activeSearchRef.current = {
+          ...effectiveParams,
+          personIds: [...effectiveParams.personIds],
+          tags: [...effectiveParams.tags],
+        };
+        setAppendExhausted(false);
+      }
       const requestId = ++searchRequestIdRef.current;
       if (isAppend) {
         loadingMoreRef.current = true;
@@ -198,18 +252,21 @@ export function TimelinePage() {
       setError(null);
       try {
         const res = await api.searchMedia({
-          q: override?.q ?? query,
-          person_ids: override?.personIds ?? selectedPersonIds,
-          tags: override?.tags ?? selectedTags,
-          place: (override?.place ?? selectedPlace) || undefined,
-          has_text: override?.hasText ?? hasTextOnly,
-          media_type: (override?.mediaType ?? mediaType) || undefined,
-          date_from: (override?.dateFrom ?? dateFrom) || undefined,
-          date_to: (override?.dateTo ?? dateTo) || undefined,
+          q: effectiveParams.q,
+          person_ids: effectiveParams.personIds,
+          tags: effectiveParams.tags,
+          place: effectiveParams.placeQuery || undefined,
+          has_text: effectiveParams.hasText,
+          media_type: effectiveParams.mediaType || undefined,
+          date_from: effectiveParams.dateFrom || undefined,
+          date_to: effectiveParams.dateTo || undefined,
           limit: 60,
           offset: override?.offset ?? 0,
         });
         if (requestId !== searchRequestIdRef.current) return;
+        if (isAppend && res.results.length === 0) {
+          setAppendExhausted(true);
+        }
         setResults((prev) => (isAppend ? [...prev, ...res.results] : res.results));
         setTotal(res.total);
         setParsed(res.parsed);
@@ -230,12 +287,16 @@ export function TimelinePage() {
       selectedPersonIds,
       selectedTags,
       selectedPlace,
+      places,
       hasTextOnly,
       mediaType,
       dateFrom,
       dateTo,
     ]
   );
+
+  const runSearchRef = useRef(runSearch);
+  runSearchRef.current = runSearch;
 
   useEffect(() => {
     void loadPeople();
@@ -253,14 +314,14 @@ export function TimelinePage() {
 
   const handleLoadMore = useCallback(() => {
     if (loading || loadingMore || results.length >= total) return;
-    void runSearch({ offset: results.length, append: true });
-  }, [loading, loadingMore, results.length, total, runSearch]);
+    void runSearchRef.current({ offset: results.length, append: true });
+  }, [loading, loadingMore, results.length, total]);
 
   useEffect(() => {
     if (typeof IntersectionObserver === "undefined") return;
     const sentinel = loadMoreSentinelRef.current;
     if (!sentinel) return;
-    if (results.length >= total || loading || loadingMore) return;
+    if (results.length >= total || loading || loadingMore || error || appendExhausted) return;
     const observer = new IntersectionObserver(
       (entries) => {
         if (entries.some((entry) => entry.isIntersecting)) {
@@ -271,7 +332,7 @@ export function TimelinePage() {
     );
     observer.observe(sentinel);
     return () => observer.disconnect();
-  }, [results.length, total, loading, loadingMore, handleLoadMore]);
+  }, [results.length, total, loading, loadingMore, error, appendExhausted, handleLoadMore]);
 
   function handleSubmit(event: FormEvent) {
     event.preventDefault();
@@ -300,9 +361,12 @@ export function TimelinePage() {
   }
 
   function togglePlaceChip(place: api.SearchPlaceCount) {
-    const next = selectedPlace === place.label ? "" : place.label;
-    setSelectedPlace(next);
-    void runSearch({ place: next });
+    const nextLabel = selectedPlace === place.label ? "" : place.label;
+    const nextQuery = nextLabel
+      ? (place.city?.trim() || place.country?.trim() || place.label.trim())
+      : "";
+    setSelectedPlace(nextLabel);
+    void runSearch({ place: nextQuery });
   }
 
   const activeYear =
@@ -533,7 +597,7 @@ export function TimelinePage() {
   }
 
   return (
-    <section className="page">
+    <section className={years.length > 1 ? "page timeline-has-year-rail" : "page"}>
       <div className="panel" style={{ display: "flex", flexDirection: "column", gap: "0.75rem" }}>
         <form className="search-bar" onSubmit={handleSubmit}>
           <input
@@ -693,7 +757,7 @@ export function TimelinePage() {
                 Clear place
               </button>
             )}
-            {places.length > DEFAULT_VISIBLE_PEOPLE && (
+            {(placesExpanded || hiddenPlacesCount > 0) && (
               <button
                 type="button"
                 className="chip chip-toggle"
@@ -888,13 +952,17 @@ export function TimelinePage() {
 
       {results.length < total && (
         <>
-          {typeof IntersectionObserver !== "undefined" && !loading && !loadingMore && (
-            <div
-              ref={loadMoreSentinelRef}
-              className="scroll-sentinel"
-              aria-hidden="true"
-            />
-          )}
+          {typeof IntersectionObserver !== "undefined" &&
+            !loading &&
+            !loadingMore &&
+            !error &&
+            !appendExhausted && (
+              <div
+                ref={loadMoreSentinelRef}
+                className="scroll-sentinel"
+                aria-hidden="true"
+              />
+            )}
           <div className="row" style={{ justifyContent: "center" }}>
             <button
               type="button"

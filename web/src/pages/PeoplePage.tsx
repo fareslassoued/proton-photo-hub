@@ -27,7 +27,9 @@ export function PeoplePage() {
   const [inspectCluster, setInspectCluster] = useState<api.UnnamedCluster | null>(null);
   const [clusterFaces, setClusterFaces] = useState<api.ClusterFace[]>([]);
   const [clusterFacesTotal, setClusterFacesTotal] = useState(0);
+  const [clusterFacesLoading, setClusterFacesLoading] = useState(false);
   const [clusterFacesLoadingMore, setClusterFacesLoadingMore] = useState(false);
+  const [clusterFacesError, setClusterFacesError] = useState<string | null>(null);
   const [selectedFaceIds, setSelectedFaceIds] = useState<number[]>([]);
   const [clusterFacePersonId, setClusterFacePersonId] = useState("");
   const [clusterFaceNewName, setClusterFaceNewName] = useState("");
@@ -275,24 +277,39 @@ export function PeoplePage() {
     }
   }
 
-  function closeClusterFaceInspector() {
+  const closeClusterFaceInspector = useCallback(() => {
     clusterFacesRequestIdRef.current += 1;
     setInspectCluster(null);
     setClusterFaces([]);
     setClusterFacesTotal(0);
+    setClusterFacesLoading(false);
     setClusterFacesLoadingMore(false);
+    setClusterFacesError(null);
     setSelectedFaceIds([]);
     setClusterFacePersonId("");
     setClusterFaceNewName("");
     setClusterFaceBusy(null);
-  }
+  }, []);
+
+  useEffect(() => {
+    if (!inspectCluster) return;
+    function handleKeyDown(event: KeyboardEvent) {
+      if (event.key === "Escape" && !clusterFaceBusy) {
+        closeClusterFaceInspector();
+      }
+    }
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [inspectCluster, clusterFaceBusy, closeClusterFaceInspector]);
 
   async function handleInspectCluster(cluster: api.UnnamedCluster) {
     const requestId = ++clusterFacesRequestIdRef.current;
     setInspectCluster(cluster);
     setClusterFaces([]);
     setClusterFacesTotal(0);
+    setClusterFacesLoading(true);
     setClusterFacesLoadingMore(false);
+    setClusterFacesError(null);
     setSelectedFaceIds([]);
     setClusterFacePersonId("");
     setClusterFaceNewName("");
@@ -310,7 +327,13 @@ export function PeoplePage() {
       setClusterFacesTotal(typeof res?.total === "number" ? res.total : faces.length);
     } catch (err) {
       if (requestId !== clusterFacesRequestIdRef.current) return;
-      setError(err instanceof Error ? err.message : "Failed to load cluster faces");
+      const msg = err instanceof Error ? err.message : "Failed to load cluster faces";
+      setClusterFacesError(msg);
+      setError(msg);
+    } finally {
+      if (requestId === clusterFacesRequestIdRef.current) {
+        setClusterFacesLoading(false);
+      }
     }
   }
 
@@ -353,6 +376,9 @@ export function PeoplePage() {
 
   async function refreshAfterClusterFaceMutation(clusterId: number) {
     const data = await load();
+    if (data) {
+      clampQuickIndexAfterRemoval(data.unnamed_clusters);
+    }
     const stillPresent = data
       ? data.unnamed_clusters.some((item) => item.id === clusterId)
       : true;
@@ -361,6 +387,7 @@ export function PeoplePage() {
       return;
     }
     const requestId = ++clusterFacesRequestIdRef.current;
+    setClusterFacesError(null);
     try {
       if (typeof api.listClusterFaces !== "function") return;
       const res = await api.listClusterFaces(clusterId, { limit: 120, offset: 0 });
@@ -377,7 +404,9 @@ export function PeoplePage() {
       if (!data) {
         closeClusterFaceInspector();
       } else {
-        setError(err instanceof Error ? err.message : "Failed to refresh cluster faces");
+        const msg = err instanceof Error ? err.message : "Failed to refresh cluster faces";
+        setClusterFacesError(msg);
+        setError(msg);
       }
     }
   }
@@ -386,9 +415,12 @@ export function PeoplePage() {
     action: "assign" | "create" | "split" | "ignore",
     task: () => Promise<string>
   ) {
-    if (!inspectCluster || clusterFaceBusy) return;
+    if (!inspectCluster || clusterFaceBusy || clusterFacesLoadingMore) return;
     const clusterId = inspectCluster.id;
+    clusterFacesRequestIdRef.current += 1;
+    setClusterFacesLoadingMore(false);
     setClusterFaceBusy(action);
+    setClusterFacesError(null);
     setError(null);
     setNotice(null);
     try {
@@ -397,7 +429,9 @@ export function PeoplePage() {
       setNotice(message);
       await refreshAfterClusterFaceMutation(clusterId);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Face update failed");
+      const msg = err instanceof Error ? err.message : "Face update failed";
+      setClusterFacesError(msg);
+      setError(msg);
     } finally {
       setClusterFaceBusy(null);
     }
@@ -1065,13 +1099,19 @@ export function PeoplePage() {
           >
             <div className="row" style={{ justifyContent: "space-between" }}>
               <strong>
-                Inspect faces — {clusterFaces.length} / {clusterFacesTotal} faces
+                {clusterFacesLoading
+                  ? "Inspect faces — loading..."
+                  : `Inspect faces — ${clusterFaces.length} / ${clusterFacesTotal} faces`}
               </strong>
               <div className="row">
                 <button
                   type="button"
                   className="secondary"
-                  disabled={clusterFaces.length === 0 || Boolean(clusterFaceBusy)}
+                  disabled={
+                    clusterFaces.length === 0 ||
+                    Boolean(clusterFaceBusy) ||
+                    clusterFacesLoadingMore
+                  }
                   onClick={selectAllClusterFaces}
                 >
                   Select all
@@ -1079,7 +1119,11 @@ export function PeoplePage() {
                 <button
                   type="button"
                   className="secondary"
-                  disabled={selectedFaceIds.length === 0 || Boolean(clusterFaceBusy)}
+                  disabled={
+                    selectedFaceIds.length === 0 ||
+                    Boolean(clusterFaceBusy) ||
+                    clusterFacesLoadingMore
+                  }
                   onClick={() => setSelectedFaceIds([])}
                 >
                   Clear selection
@@ -1094,6 +1138,19 @@ export function PeoplePage() {
                 </button>
               </div>
             </div>
+
+            {clusterFacesLoading && (
+              <div className="lightbox-status" role="status">
+                <span className="spinner" aria-hidden="true" />
+                <span>Loading cluster faces...</span>
+              </div>
+            )}
+
+            {clusterFacesError && (
+              <p className="error" role="alert">
+                {clusterFacesError}
+              </p>
+            )}
 
             <div className="cluster-face-grid">
               {clusterFaces.map((face) => {
@@ -1144,7 +1201,7 @@ export function PeoplePage() {
                   <select
                     aria-label="Assign selected faces to existing person"
                     value={clusterFacePersonId}
-                    disabled={Boolean(clusterFaceBusy)}
+                    disabled={Boolean(clusterFaceBusy) || clusterFacesLoadingMore}
                     onChange={(event) => setClusterFacePersonId(event.target.value)}
                   >
                     <option value="">Assign to person...</option>
@@ -1156,7 +1213,11 @@ export function PeoplePage() {
                   </select>
                   <button
                     type="button"
-                    disabled={!clusterFacePersonId || Boolean(clusterFaceBusy)}
+                    disabled={
+                      !clusterFacePersonId ||
+                      Boolean(clusterFaceBusy) ||
+                      clusterFacesLoadingMore
+                    }
                     onClick={assignSelectedFaces}
                   >
                     {clusterFaceBusy === "assign" ? "Assigning..." : "Assign selected"}
@@ -1168,12 +1229,22 @@ export function PeoplePage() {
                     aria-label="New person name for selected faces"
                     placeholder="New person name..."
                     value={clusterFaceNewName}
-                    disabled={Boolean(clusterFaceBusy)}
+                    disabled={Boolean(clusterFaceBusy) || clusterFacesLoadingMore}
                     onChange={(event) => setClusterFaceNewName(event.target.value)}
+                    onKeyDown={(event) => {
+                      if (event.key === "Enter") {
+                        event.preventDefault();
+                        createAndAssignSelectedFaces();
+                      }
+                    }}
                   />
                   <button
                     type="button"
-                    disabled={!clusterFaceNewName.trim() || Boolean(clusterFaceBusy)}
+                    disabled={
+                      !clusterFaceNewName.trim() ||
+                      Boolean(clusterFaceBusy) ||
+                      clusterFacesLoadingMore
+                    }
                     onClick={createAndAssignSelectedFaces}
                   >
                     {clusterFaceBusy === "create" ? "Creating..." : "Create & assign"}
@@ -1183,7 +1254,7 @@ export function PeoplePage() {
                   <button
                     type="button"
                     className="secondary"
-                    disabled={Boolean(clusterFaceBusy)}
+                    disabled={Boolean(clusterFaceBusy) || clusterFacesLoadingMore}
                     onClick={splitSelectedFaces}
                   >
                     {clusterFaceBusy === "split" ? "Splitting..." : "Split to new cluster"}
@@ -1191,7 +1262,7 @@ export function PeoplePage() {
                   <button
                     type="button"
                     className="danger"
-                    disabled={Boolean(clusterFaceBusy)}
+                    disabled={Boolean(clusterFaceBusy) || clusterFacesLoadingMore}
                     onClick={ignoreSelectedFaces}
                   >
                     {clusterFaceBusy === "ignore" ? "Ignoring..." : "Ignore selected"}

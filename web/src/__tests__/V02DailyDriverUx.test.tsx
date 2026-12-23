@@ -263,7 +263,7 @@ describe("Timeline daily-driver discovery", () => {
     vi.mocked(api.searchMedia).mockImplementation(async (params) => {
       const parsed = makeParsed();
       if (params.place) {
-        parsed.place_contains = params.place.split(",")[0]?.trim() ?? params.place;
+        parsed.place_contains = params.place;
       }
       return {
         results: [],
@@ -298,7 +298,7 @@ describe("Timeline daily-driver discovery", () => {
     fireEvent.click(screen.getByRole("button", { name: /Lakeside, Fjordland \(12\)/i }));
     await waitFor(() => {
       expect(api.searchMedia).toHaveBeenLastCalledWith(
-        expect.objectContaining({ place: "Lakeside, Fjordland" })
+        expect.objectContaining({ place: "Lakeside" })
       );
     });
     expect(await screen.findByText("Place: Lakeside")).toBeInTheDocument();
@@ -310,7 +310,7 @@ describe("Timeline daily-driver discovery", () => {
     fireEvent.click(screen.getByRole("button", { name: /Lake City, Fjordland \(9\)/i }));
     await waitFor(() => {
       expect(api.searchMedia).toHaveBeenLastCalledWith(
-        expect.objectContaining({ place: "Lake City, Fjordland" })
+        expect.objectContaining({ place: "Lake City" })
       );
     });
     expect(await screen.findByText("Place: Lake City")).toBeInTheDocument();
@@ -441,6 +441,59 @@ describe("Timeline infinite scroll", () => {
     expect(await screen.findByRole("button", { name: /second\.jpg/i })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /third\.jpg/i })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /Load more/i })).not.toBeInTheDocument();
+  });
+
+  it("stops IntersectionObserver auto-retries after append failure until Load more is clicked", async () => {
+    const observe = vi.fn();
+    class MockIntersectionObserver {
+      root = null;
+      rootMargin = "";
+      thresholds = [];
+      constructor(callback: IntersectionObserverCallback) {
+        callback([{ isIntersecting: true } as IntersectionObserverEntry], {} as IntersectionObserver);
+      }
+      observe = observe;
+      unobserve = vi.fn();
+      disconnect = vi.fn();
+      takeRecords = vi.fn(() => []);
+    }
+    vi.stubGlobal(
+      "IntersectionObserver",
+      MockIntersectionObserver as unknown as typeof IntersectionObserver
+    );
+
+    let failAppend = true;
+    vi.mocked(api.searchMedia).mockImplementation(async (params) => {
+      if (params.offset === 1) {
+        if (failAppend) {
+          failAppend = false;
+          throw new Error("Transient append error");
+        }
+        return {
+          results: [makeItem(2, "recovered.jpg")],
+          total: 2,
+          limit: 60,
+          offset: 1,
+          parsed: makeParsed(),
+        };
+      }
+      return {
+        results: [makeItem(1, "initial.jpg")],
+        total: 2,
+        limit: 60,
+        offset: 0,
+        parsed: makeParsed(),
+      };
+    });
+
+    render(<TimelinePage />);
+    expect(await screen.findByText("Transient append error")).toBeInTheDocument();
+    expect(api.searchMedia).toHaveBeenCalledTimes(2);
+    expect(observe).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByRole("button", { name: /Load more \(1 \/ 2\)/i }));
+    expect(await screen.findByRole("button", { name: /recovered\.jpg/i })).toBeInTheDocument();
+    expect(api.searchMedia).toHaveBeenCalledTimes(3);
   });
 });
 
@@ -583,6 +636,60 @@ describe("Lightbox daily-driver polish", () => {
     expect(
       within(dialog).getByRole("button", { name: /^Show faces$/i })
     ).toBeInTheDocument();
+  });
+
+  it("ignores stale Find similar responses after mediaUid changes", async () => {
+    let resolveFirst!: (value: api.SimilarMediaResponse) => void;
+    const itemA: api.MediaDetail = { ...makeItem(1, "item-a.jpg"), faces: [] };
+    const itemB: api.MediaDetail = { ...makeItem(2, "item-b.jpg"), faces: [] };
+    vi.mocked(api.getMediaDetail).mockImplementation(async (uid) =>
+      uid === "m-1" ? itemA : itemB
+    );
+    vi.mocked(api.findSimilarMedia).mockImplementation((uid) => {
+      if (uid === "m-1") {
+        return new Promise<api.SimilarMediaResponse>((resolve) => {
+          resolveFirst = resolve;
+        });
+      }
+      return Promise.resolve({
+        source_uid: "m-2",
+        items: [{ ...makeItem(20, "match-b.jpg"), score: 0.91 }],
+      });
+    });
+
+    const { rerender } = render(
+      <Lightbox
+        mediaUid="m-1"
+        items={[{ uid: "m-1" }, { uid: "m-2" }]}
+        people={[]}
+        onClose={vi.fn()}
+      />
+    );
+    const dialog = await screen.findByRole("dialog");
+    expect(await within(dialog).findByText("item-a.jpg")).toBeInTheDocument();
+    fireEvent.click(within(dialog).getByRole("button", { name: /^Find similar$/i }));
+    await waitFor(() => expect(api.findSimilarMedia).toHaveBeenCalledWith("m-1"));
+
+    rerender(
+      <Lightbox
+        mediaUid="m-2"
+        items={[{ uid: "m-1" }, { uid: "m-2" }]}
+        people={[]}
+        onClose={vi.fn()}
+      />
+    );
+    expect(await within(dialog).findByText("item-b.jpg")).toBeInTheDocument();
+    fireEvent.click(within(dialog).getByRole("button", { name: /^Find similar$/i }));
+    expect(await within(dialog).findByAltText("match-b.jpg")).toBeInTheDocument();
+
+    await act(async () => {
+      resolveFirst({
+        source_uid: "m-1",
+        items: [{ ...makeItem(10, "stale-a.jpg"), score: 0.99 }],
+      });
+    });
+    expect(within(dialog).queryByAltText("stale-a.jpg")).not.toBeInTheDocument();
+    expect(within(dialog).getByAltText("match-b.jpg")).toBeInTheDocument();
   });
 });
 
@@ -818,6 +925,62 @@ describe("People cluster face inspector", () => {
     expect(
       await screen.findByText(/Split 1 faces into new cluster \(90\)/i)
     ).toBeInTheDocument();
+  });
+
+  it("closes Cluster Face Inspector on Escape and clamps Quick Label index when emptying the last cluster", async () => {
+    let clusters = [makeCluster(11, 2), makeCluster(22, 1)];
+    vi.mocked(api.listPeople).mockImplementation(async () => ({
+      people: [jordan],
+      unnamed_clusters: clusters,
+    }));
+    vi.mocked(api.listClusterFaces).mockResolvedValue({
+      cluster_id: 22,
+      total: 1,
+      limit: 120,
+      offset: 0,
+      faces: [
+        {
+          id: 701,
+          media_id: 7,
+          media_uid: "m-7",
+          filename: "last-cluster.jpg",
+          captured_at: "2024-06-07T10:00:00+00:00",
+          bbox: { x: 0.1, y: 0.1, w: 0.2, h: 0.2 },
+          confidence: 0.92,
+          crop_url: "/api/v1/faces/701/crop",
+          thumbnail_url: "/api/v1/media/m-7/thumbnail",
+        },
+      ],
+    });
+    vi.mocked(api.ignoreFaces).mockImplementation(async () => {
+      clusters = [makeCluster(11, 2)];
+      return { ignored_count: 1 };
+    });
+
+    render(<PeoplePage />);
+    fireEvent.click(await screen.findByRole("button", { name: /Quick Label \(2\)/i }));
+    fireEvent.click(screen.getByRole("button", { name: /^Skip$/i }));
+    const quickHeading = await screen.findByText(/Quick Label \(2 \/ 2\)/i);
+    const quickPanel = quickHeading.closest(".panel") as HTMLElement;
+
+    fireEvent.click(within(quickPanel).getByRole("button", { name: /^Inspect faces$/i }));
+    const dialog = await screen.findByRole("dialog", { name: /Inspect faces for cluster 22/i });
+    expect(await within(dialog).findByRole("checkbox", { name: "Select face 701" })).toBeInTheDocument();
+
+    fireEvent.keyDown(window, { key: "Escape" });
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog", { name: /Inspect faces for cluster 22/i })).not.toBeInTheDocument();
+    });
+
+    fireEvent.click(within(quickPanel).getByRole("button", { name: /^Inspect faces$/i }));
+    const reopened = await screen.findByRole("dialog", { name: /Inspect faces for cluster 22/i });
+    fireEvent.click(await within(reopened).findByRole("checkbox", { name: "Select face 701" }));
+    fireEvent.click(within(reopened).getByRole("button", { name: /^Ignore selected$/i }));
+
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog", { name: /Inspect faces for cluster 22/i })).not.toBeInTheDocument();
+    });
+    expect(await screen.findByText(/Quick Label \(1 \/ 1\)/i)).toBeInTheDocument();
   });
 });
 

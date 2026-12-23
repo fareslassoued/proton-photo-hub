@@ -432,7 +432,7 @@ button.chip-toggle {
   position: fixed;
   right: 1.25rem;
   bottom: 1.25rem;
-  z-index: 90;
+  z-index: 120;
   max-width: min(440px, calc(100vw - 2rem));
   display: flex;
   align-items: center;
@@ -530,9 +530,13 @@ button.chip-toggle {
   gap: 0.65rem;
 }
 
+.timeline-has-year-rail {
+  --sticky-month-top: 3.25rem;
+}
+
 .sticky-month-header {
   position: sticky;
-  top: 3rem;
+  top: var(--sticky-month-top, 0px);
   z-index: 10;
   margin: 0;
   padding: 0.45rem 0.75rem;
@@ -763,8 +767,11 @@ button.chip-toggle {
     margin-inline: -0.25rem;
   }
 
+  .timeline-has-year-rail {
+    --sticky-month-top: 2.9rem;
+  }
+
   .sticky-month-header {
-    top: 2.75rem;
     font-size: 0.88rem;
   }
 }

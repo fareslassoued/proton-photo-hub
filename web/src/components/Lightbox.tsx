@@ -64,6 +64,14 @@ export function Lightbox({
   const [similarError, setSimilarError] = useState<string | null>(null);
   const touchStartRef = useRef<{ x: number; y: number } | null>(null);
   const prefetchCacheRef = useRef<Map<string, Promise<api.MediaDetail>>>(new Map());
+  const similarRequestIdRef = useRef(0);
+
+  useEffect(() => {
+    const cache = prefetchCacheRef.current;
+    return () => {
+      cache.clear();
+    };
+  }, []);
 
   const itemList = items ?? [];
   const currentIndex = itemList.findIndex((item) => item.uid === mediaUid);
@@ -81,6 +89,7 @@ export function Lightbox({
 
   useEffect(() => {
     let active = true;
+    similarRequestIdRef.current += 1;
     setError(null);
     setDetail(null);
     setOriginalState("loading");
@@ -111,16 +120,24 @@ export function Lightbox({
       });
     return () => {
       active = false;
+      similarRequestIdRef.current += 1;
     };
   }, [mediaUid]);
 
   useEffect(() => {
-    if (!detail || !hasNavigation) return;
+    if (!detail || detail.uid !== mediaUid || !hasNavigation) return;
     const neighborUids = [currentIndex - 1, currentIndex + 1]
       .filter((index) => index >= 0 && index < itemList.length)
       .map((index) => itemList[index]!.uid)
       .filter((uid) => uid && uid !== mediaUid);
+    const keepSet = new Set(neighborUids);
+    for (const cachedUid of Array.from(prefetchCacheRef.current.keys())) {
+      if (!keepSet.has(cachedUid)) {
+        prefetchCacheRef.current.delete(cachedUid);
+      }
+    }
     if (neighborUids.length === 0) return;
+    let cancelled = false;
     const timer = window.setTimeout(() => {
       for (const uid of neighborUids) {
         if (prefetchCacheRef.current.has(uid)) continue;
@@ -128,7 +145,7 @@ export function Lightbox({
           const promise = Promise.resolve()
             .then(() => api.getMediaDetail(uid))
             .then((item) => {
-              if (item?.thumbnail_url && typeof Image !== "undefined") {
+              if (!cancelled && item?.thumbnail_url && typeof Image !== "undefined") {
                 try {
                   const preload = new Image();
                   preload.src = item.thumbnail_url;
@@ -147,7 +164,10 @@ export function Lightbox({
         }
       }
     }, 250);
-    return () => window.clearTimeout(timer);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
   }, [detail, hasNavigation, currentIndex, itemList, mediaUid]);
 
   useEffect(() => {
@@ -240,6 +260,7 @@ export function Lightbox({
 
   async function handleFindSimilar() {
     if (!detail || similarLoading) return;
+    const requestId = ++similarRequestIdRef.current;
     setSimilarOpen(true);
     setSimilarError(null);
     setSimilarLoading(true);
@@ -248,12 +269,16 @@ export function Lightbox({
         throw new Error("Find similar is unavailable");
       }
       const res = await api.findSimilarMedia(detail.uid);
+      if (requestId !== similarRequestIdRef.current) return;
       setSimilarItems(Array.isArray(res?.items) ? res.items : []);
     } catch (err) {
+      if (requestId !== similarRequestIdRef.current) return;
       setSimilarItems([]);
       setSimilarError(err instanceof Error ? err.message : "Failed to load similar photos");
     } finally {
-      setSimilarLoading(false);
+      if (requestId === similarRequestIdRef.current) {
+        setSimilarLoading(false);
+      }
     }
   }
 
@@ -325,7 +350,6 @@ export function Lightbox({
               <button
                 type="button"
                 className="secondary"
-                aria-pressed={facesVisible}
                 onClick={() => setFacesVisible((prev) => !prev)}
               >
                 {facesVisible ? "Hide faces" : "Show faces"}
@@ -486,7 +510,7 @@ export function Lightbox({
             </div>
 
             {detail.media_type === "video" && detail.faces.length > 0 && facesVisible && (
-              <div className="row video-face-chips" aria-label="Detected faces">
+              <div className="row video-face-chips" role="group" aria-label="Detected faces">
                 {detail.faces.map((face) => (
                   <button
                     key={face.id}
@@ -577,7 +601,7 @@ export function Lightbox({
             </div>
 
             {similarOpen && (
-              <div className="panel similar-strip" aria-label="Similar media">
+              <div className="panel similar-strip" role="region" aria-label="Similar media">
                 <div className="row" style={{ justifyContent: "space-between" }}>
                   <strong>Find similar</strong>
                   <button
