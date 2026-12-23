@@ -1357,6 +1357,7 @@ dependencies = [
     { name = "numpy" },
     { name = "pillow" },
     { name = "pydantic-settings" },
+    { name = "reverse-geocode" },
     { name = "scikit-learn" },
     { name = "sqlite-vec" },
     { name = "uvicorn", extra = ["standard"] },
@@ -1389,6 +1390,7 @@ requires-dist = [
     { name = "pillow", specifier = ">=11.0" },
     { name = "pydantic-settings", specifier = ">=2.6" },
     { name = "rapidocr", marker = "extra == 'ml'", specifier = ">=2.0" },
+    { name = "reverse-geocode", specifier = ">=1.6" },
     { name = "scikit-learn", specifier = ">=1.5" },
     { name = "sentence-transformers", extras = ["image"], marker = "extra == 'ml'", specifier = ">=6.1" },
     { name = "sqlite-vec", specifier = ">=0.1.6" },
@@ -1823,6 +1825,19 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/ac/c3/e2a2b89f2d3e2179abd6d00ebd70bff6273f37fb3e0cc209f48b39d00cbf/requests-2.34.2.tar.gz", hash = "sha256:f288924cae4e29463698d6d60bc6a4da69c89185ad1e0bcc4104f584e960b9ed", size = 142856, upload-time = "2026-05-14T19:25:27.735Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/a0/f4/c67b0b3f1b9245e8d266f0f112c500d50e5b4e83cb6f3b71b6528104182a/requests-2.34.2-py3-none-any.whl", hash = "sha256:2a0d60c172f83ac6ab31e4554906c0f3b3588d37b5cb939b1c061f4907e278e0", size = 73075, upload-time = "2026-05-14T19:25:26.443Z" },
+]
+
+[[package]]
+name = "reverse-geocode"
+version = "1.6.6"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "numpy" },
+    { name = "scipy" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/ba/a6/be1e9403cd4b668ff2ec7fd532b534f8f4b31e62637ce7476fbb20ae1b37/reverse_geocode-1.6.6.tar.gz", hash = "sha256:14165815816cc639dd74eb660a74e464aeebcd1d0814de74a897d62071c99f2a", size = 3469126, upload-time = "2025-05-15T08:43:34.204Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/95/94/8df60b4efe9edc8934218bac4764024ac423d2a2ed082bd0eb48d9321fe6/reverse_geocode-1.6.6-py3-none-any.whl", hash = "sha256:f639fdb99cc88c08d2ffaf39dfb1eb5a0ecc2860c50288c4613eea30826d6a9f", size = 3466565, upload-time = "2025-05-15T08:43:29.518Z" },
 ]
 
 [[package]]

@@ -10,8 +10,11 @@ import os
 import subprocess
 import sys
 import threading
+from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Literal, Protocol
+from typing import Any, Literal, Protocol
 
 import numpy as np
 from PIL import Image
@@ -148,6 +151,9 @@ class StubSemanticEmbedder:
             img.verify()
         return self._vector_from_bytes(image_path.read_bytes())
 
+    def embed_images(self, image_paths: list[Path]) -> list[np.ndarray]:
+        return [self.embed_image(image_path) for image_path in image_paths]
+
     def embed_query(self, text: str) -> np.ndarray:
         prompt = format_query_prompt(text)
         return self._vector_from_bytes(prompt.encode("utf-8"))
@@ -172,7 +178,150 @@ class EmbeddingGemma2Embedder:
         self._preferred_device: Literal["auto", "cpu", "cuda"] = device
         self._model: object | None = None
         self._device: str = "cpu"
+        self._autocast_dtype: Any = None
         self._lock = threading.Lock()
+
+    @contextmanager
+    def _inference_context(self) -> Iterator[None]:
+        try:
+            import torch
+        except ImportError:  # pragma: no cover - optional ML dependency
+            yield
+            return
+        with torch.no_grad():
+            if self._device == "cuda" and self._autocast_dtype is not None:
+                with torch.autocast(device_type="cuda", dtype=self._autocast_dtype):
+                    yield
+            else:
+                yield
+
+    @staticmethod
+    def _to_numpy(value: object) -> np.ndarray:
+        if hasattr(value, "detach"):
+            value = value.detach()  # type: ignore[union-attr]
+        if hasattr(value, "cpu"):
+            value = value.cpu()  # type: ignore[union-attr]
+        if hasattr(value, "float") and not isinstance(value, np.ndarray):
+            value = value.float()  # type: ignore[union-attr]
+        if hasattr(value, "numpy") and not isinstance(value, np.ndarray):
+            value = value.numpy()  # type: ignore[union-attr]
+        return np.asarray(value, dtype=np.float32)
+
+    @staticmethod
+    def _resolve_processor(model: object) -> object:
+        processor = getattr(model, "processor", None)
+        if processor is not None:
+            return processor
+        first_module: object | None = None
+        try:
+            first_module = model[0]  # type: ignore[index]
+        except (TypeError, IndexError, KeyError):
+            pass
+        for candidate in (
+            getattr(first_module, "processor", None) if first_module is not None else None,
+            getattr(model, "_processor", None),
+        ):
+            if candidate is not None:
+                return candidate
+        raise RuntimeError("Embedding model does not expose an image processor")
+
+    @staticmethod
+    def _resolve_encoder(model: object) -> object:
+        try:
+            first_module = model[0]  # type: ignore[index]
+        except (TypeError, IndexError, KeyError):
+            first_module = None
+        for candidate in (
+            getattr(first_module, "auto_model", None) if first_module is not None else None,
+            getattr(model, "auto_model", None),
+        ):
+            if candidate is not None:
+                return candidate
+        if callable(model):
+            return model
+        if first_module is not None:
+            return first_module
+        raise RuntimeError("Embedding model does not expose a callable encoder")
+
+    def _decode_image(self, image_path: Path) -> Image.Image:
+        with Image.open(image_path) as img:
+            return img.convert("RGB")
+
+    def _embed_decoded_images(
+        self, model: object, images: list[Image.Image]
+    ) -> list[np.ndarray]:
+        processor = self._resolve_processor(model)
+        encoder = self._resolve_encoder(model)
+        raw_inputs = processor(images=images, return_tensors="pt")  # type: ignore[operator]
+        if hasattr(raw_inputs, "items"):
+            inputs = dict(raw_inputs.items())  # type: ignore[union-attr]
+        else:
+            inputs = dict(raw_inputs)  # type: ignore[arg-type]
+        device = getattr(model, "device", self._device)
+        moved_inputs: dict[str, object] = {}
+        for key, value in inputs.items():
+            if hasattr(value, "to"):
+                try:
+                    value = value.to(device)  # type: ignore[union-attr]
+                except (RuntimeError, TypeError, ValueError):
+                    pass
+            moved_inputs[key] = value
+        with self._inference_context():
+            try:
+                outputs = encoder(**moved_inputs)  # type: ignore[operator]
+            except TypeError:
+                outputs = encoder(moved_inputs)  # type: ignore[operator]
+        hidden: object = outputs
+        if hasattr(outputs, "last_hidden_state"):
+            hidden = outputs.last_hidden_state  # type: ignore[union-attr]
+        elif hasattr(outputs, "token_embeddings"):
+            hidden = outputs.token_embeddings  # type: ignore[union-attr]
+        elif isinstance(outputs, dict):
+            hidden = outputs.get("last_hidden_state", outputs.get("token_embeddings"))
+        elif isinstance(outputs, (tuple, list)) and outputs:
+            hidden = outputs[0]
+        if hidden is None:
+            raise RuntimeError("Batch image embedding returned no hidden states")
+        array = self._to_numpy(hidden)
+        if array.ndim == 1:
+            array = array.reshape(1, -1)
+        if array.ndim == 3:
+            attention_mask = moved_inputs.get("attention_mask")
+            if attention_mask is not None:
+                mask = self._to_numpy(attention_mask)
+            else:
+                mask = None
+            if mask is not None and mask.shape[:2] == array.shape[:2]:
+                weights = mask.reshape(array.shape[0], array.shape[1], 1)
+                denom = np.clip(weights.sum(axis=1), 1e-9, None)
+                pooled = (array * weights).sum(axis=1) / denom
+            else:
+                pooled = array.mean(axis=1)
+        elif array.ndim == 2:
+            pooled = array
+        else:
+            raise RuntimeError(f"Unexpected batch embedding shape: {array.shape}")
+        if pooled.shape[0] != len(images):
+            raise RuntimeError(
+                f"Batch embedding returned {pooled.shape[0]} rows for {len(images)} images"
+            )
+        pooled = pooled[:, : self.dim]
+        return [
+            l2_normalize(np.asarray(row, dtype=np.float32))
+            for row in pooled
+        ]
+
+    def embed_images(self, image_paths: list[Path]) -> list[np.ndarray]:
+        if not image_paths:
+            return []
+        model = self._load()
+        try:
+            workers = min(4, len(image_paths))
+            with ThreadPoolExecutor(max_workers=workers) as pool:
+                images = list(pool.map(self._decode_image, image_paths))
+            return self._embed_decoded_images(model, images)
+        except (OSError, ValueError, RuntimeError):
+            return [self.embed_image(image_path) for image_path in image_paths]
 
     def _load(self) -> object:
         if self._model is not None:
@@ -182,6 +331,7 @@ class EmbeddingGemma2Embedder:
                 return self._model
             resolved = detect_safe_torch_device(self._preferred_device)
             try:
+                import torch
                 from sentence_transformers import SentenceTransformer
             except ImportError as exc:
                 raise RuntimeError(
@@ -191,9 +341,12 @@ class EmbeddingGemma2Embedder:
 
             model_kwargs: dict[str, object] = {}
             if resolved == "cpu":
-                import torch
-
                 model_kwargs["dtype"] = torch.float32
+                self._autocast_dtype = None
+            else:
+                self._autocast_dtype = (
+                    torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16
+                )
 
             model = SentenceTransformer(
                 self.model_id,
@@ -210,45 +363,48 @@ class EmbeddingGemma2Embedder:
         model = self._load()
         with Image.open(image_path) as img:
             rgb = img.convert("RGB")
-        vec = model.encode(  # type: ignore[attr-defined]
-            {"image": rgb},
-            normalize_embeddings=True,
-            convert_to_numpy=True,
-        )
+        with self._inference_context():
+            vec = model.encode(  # type: ignore[attr-defined]
+                {"image": rgb},
+                normalize_embeddings=True,
+                convert_to_numpy=True,
+            )
         return l2_normalize(np.asarray(vec, dtype=np.float32).reshape(-1)[: self.dim])
 
     def embed_query(self, text: str) -> np.ndarray:
         model = self._load()
         cleaned = text.strip()
-        if hasattr(model, "encode_query"):
-            vec = model.encode_query(  # type: ignore[attr-defined]
-                cleaned,
-                normalize_embeddings=True,
-                convert_to_numpy=True,
-            )
-        else:
-            vec = model.encode(  # type: ignore[attr-defined]
-                format_query_prompt(cleaned),
-                normalize_embeddings=True,
-                convert_to_numpy=True,
-            )
+        with self._inference_context():
+            if hasattr(model, "encode_query"):
+                vec = model.encode_query(  # type: ignore[attr-defined]
+                    cleaned,
+                    normalize_embeddings=True,
+                    convert_to_numpy=True,
+                )
+            else:
+                vec = model.encode(  # type: ignore[attr-defined]
+                    format_query_prompt(cleaned),
+                    normalize_embeddings=True,
+                    convert_to_numpy=True,
+                )
         return l2_normalize(np.asarray(vec, dtype=np.float32).reshape(-1)[: self.dim])
 
     def embed_document(self, text: str) -> np.ndarray:
         model = self._load()
         cleaned = text.strip()
-        if hasattr(model, "encode_document"):
-            vec = model.encode_document(  # type: ignore[attr-defined]
-                cleaned,
-                normalize_embeddings=True,
-                convert_to_numpy=True,
-            )
-        else:
-            vec = model.encode(  # type: ignore[attr-defined]
-                format_document_prompt(cleaned),
-                normalize_embeddings=True,
-                convert_to_numpy=True,
-            )
+        with self._inference_context():
+            if hasattr(model, "encode_document"):
+                vec = model.encode_document(  # type: ignore[attr-defined]
+                    cleaned,
+                    normalize_embeddings=True,
+                    convert_to_numpy=True,
+                )
+            else:
+                vec = model.encode(  # type: ignore[attr-defined]
+                    format_document_prompt(cleaned),
+                    normalize_embeddings=True,
+                    convert_to_numpy=True,
+                )
         return l2_normalize(np.asarray(vec, dtype=np.float32).reshape(-1)[: self.dim])
 
 

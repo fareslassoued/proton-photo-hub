@@ -58,6 +58,7 @@ class SearchFilters:
     camera_contains: str | None = None
     has_text: bool = False
     ocr_query: str | None = None
+    place_contains: str | None = None
 
 
 @dataclass(frozen=True)
@@ -122,6 +123,7 @@ class HybridSearchEngine:
         camera_contains: str | None = None,
         has_text: bool = False,
         ocr_query: str | None = None,
+        place_contains: str | None = None,
     ) -> list[int]:
         clauses = ["m.deleted_at IS NULL"]
         params: list[object] = []
@@ -148,6 +150,21 @@ class HybridSearchEngine:
         if camera_contains is not None and camera_contains.strip():
             clauses.append("LOWER(COALESCE(m.camera_model, '')) LIKE ?")
             params.append(f"%{camera_contains.strip().lower()}%")
+        if place_contains is not None and place_contains.strip():
+            escaped_place = (
+                place_contains.strip()
+                .lower()
+                .replace("\\", "\\\\")
+                .replace("%", "\\%")
+                .replace("_", "\\_")
+            )
+            place_pattern = f"%{escaped_place}%"
+            clauses.append(
+                "(LOWER(COALESCE(m.place_city, '')) LIKE ? ESCAPE '\\' "
+                "OR LOWER(COALESCE(m.place_region, '')) LIKE ? ESCAPE '\\' "
+                "OR LOWER(COALESCE(m.place_country, '')) LIKE ? ESCAPE '\\')"
+            )
+            params.extend([place_pattern, place_pattern, place_pattern])
         for tag in sorted({t.strip().lower() for t in (tags or ()) if t.strip()}):
             clauses.append("m.proton_tags_json LIKE ?")
             params.append(f'%"{tag}"%')
@@ -251,9 +268,11 @@ class HybridSearchEngine:
                 known_names.append(alias.alias)
                 name_to_id[alias.alias.lower()] = person.id
 
+        known_places = self._media_repo.list_known_place_names()
         parsed = parse_query(
             query,
             known_people=known_names,
+            known_places=known_places,
             reference_date=reference_date,
         )
 
@@ -272,6 +291,7 @@ class HybridSearchEngine:
         camera_contains = active_filters.camera_contains or parsed.camera_contains
         has_text = bool(active_filters.has_text or parsed.has_text)
         ocr_query = active_filters.ocr_query or parsed.ocr_query
+        place_contains = active_filters.place_contains or parsed.place_contains
 
         # Intersect Smart Collection criteria with explicit filters and user query.
         if active_filters.collection_id is not None:
@@ -282,6 +302,7 @@ class HybridSearchEngine:
                     smart_parsed = parse_query(
                         col.smart_query,
                         known_people=known_names,
+                        known_places=known_places,
                         reference_date=reference_date,
                     )
                     for name in smart_parsed.person_names:
@@ -310,6 +331,8 @@ class HybridSearchEngine:
                         has_text = True
                     if ocr_query is None and smart_parsed.ocr_query is not None:
                         ocr_query = smart_parsed.ocr_query
+                    if place_contains is None and smart_parsed.place_contains is not None:
+                        place_contains = smart_parsed.place_contains
                     if smart_parsed.semantic_text:
                         semantic_texts.append(smart_parsed.semantic_text)
 
@@ -345,6 +368,7 @@ class HybridSearchEngine:
                 media_type is not None,
                 manual_collection_id is not None,
                 active_filters.event_id is not None,
+                place_contains is not None,
             ]
         )
 
@@ -405,6 +429,7 @@ class HybridSearchEngine:
             camera_contains=camera_contains,
             has_text=has_text,
             ocr_query=ocr_query,
+            place_contains=place_contains,
         )
         if not candidate_ids:
             return SearchResponse(

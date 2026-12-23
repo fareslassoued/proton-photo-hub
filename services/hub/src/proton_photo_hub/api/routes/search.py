@@ -21,6 +21,12 @@ def list_search_tags(request: Request) -> dict[str, object]:
     return {"tags": ctx.media_repo.list_tag_counts()}
 
 
+@router.get("/search/places", dependencies=[Depends(require_hub_access)])
+def list_search_places(request: Request) -> dict[str, object]:
+    ctx = get_hub_context(request)
+    return {"places": ctx.media_repo.list_place_counts()}
+
+
 @router.get("/search", dependencies=[Depends(require_hub_access)])
 def search_media(
     request: Request,
@@ -31,6 +37,7 @@ def search_media(
     date_to: str | None = Query(default=None),
     media_type: str | None = Query(default=None),
     camera: str | None = Query(default=None),
+    place: str | None = Query(default=None),
     has_text: bool = Query(default=False),
     ocr_query: str | None = Query(default=None),
     collection_id: int | None = Query(default=None),
@@ -48,6 +55,7 @@ def search_media(
             date_to=date_to,
             media_type=media_type,
             camera_contains=camera,
+            place_contains=place,
             has_text=has_text,
             ocr_query=ocr_query,
             collection_id=collection_id,
