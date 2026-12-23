@@ -25,6 +25,8 @@ services:
       HUB_ML_DEVICE: ${HUB_ML_DEVICE:-auto}
       HUB_OCR_ENABLED: ${HUB_OCR_ENABLED:-false}
       HUB_INDEX_VIDEO_THUMBNAILS: ${HUB_INDEX_VIDEO_THUMBNAILS:-true}
+      HUB_DETECT_VIDEO_FACES: ${HUB_DETECT_VIDEO_FACES:-true}
+      HUB_INDEX_BATCH_SIZE: ${HUB_INDEX_BATCH_SIZE:-8}
       # Optional for local-folder mode (mount a folder read-only and set paths):
       # HUB_LOCAL_FOLDER_PATH: /sample-photos
       # Add any other HUB_* settings from .env.example here or via an env_file.

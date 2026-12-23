@@ -88,3 +88,10 @@ Uvicorn, Pydantic, Pillow, NumPy, scikit-learn, sqlite-vec, HTTPX), Node.js 24,
 TypeScript, React, Vite, Vitest, and their transitive dependencies. Those
 packages are not vendored in this repository and remain subject to their own
 respective licenses.
+
+Offline GPS to Place resolution uses `reverse-geocode`
+(https://github.com/richardpenman/reverse_geocode/), distributed under the GNU
+Lesser General Public License (LGPL). Its bundled place-name dataset is derived
+from GeoNames (https://www.geonames.org/), licensed under Creative Commons
+Attribution 4.0 (https://creativecommons.org/licenses/by/4.0/). All reverse
+geocoding runs locally; no coordinates are sent over the network.

@@ -34,3 +34,4 @@
   - Sticky `YYYY-MM` headers apply only when `parsed?.semantic_text` is empty; semantic results preserve score order in a flat grid.
   - `web/vite.config.ts`, `web/vitest.config.ts`, and `web/tsconfig.json` untouched; no `services/**` or root docs modified; no push performed.
 - Phase 3 review remediation complete on `feat/v0.2-daily-driver`: fixed Place chip query token mismatch (`city || country || label`), `IntersectionObserver` error/empty-page retry loop and draft-filter coupling, `loadYears` race guard, `+0 more places` toggle edge case, Lightbox `Find similar` stale-response race, bounded `prefetchCacheRef` cleanup, Lightbox ARIA semantics, People Cluster Face Inspector toast `z-index`, `Escape`/loading/inline-error ergonomics, `clusterFacesLoadingMore` mutation guard, Quick Label index clamp, and sticky month header CSS offset.
+- Wave 2 root docs (`README.md`, `NOTICE`, `.env.example`, `compose.yaml`, `CHANGELOG.md`) updated.

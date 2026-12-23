@@ -31,7 +31,7 @@ Read-only Proton Drive sync, local semantic & face search on your own hardware, 
   <tr>
     <td width="50%" valign="top">
       <h3>Private Local AI</h3>
-      <p><b>EmbeddingGemma 2</b> (768d text + vision) and <b>InsightFace <code>buffalo_l</code></b> (512d faces) run on your own CPU or CUDA GPU — zero cloud inference, plus deterministic offline stubs for dev and tests.</p>
+      <p><b>EmbeddingGemma 2</b> (768d text + vision) and <b>InsightFace <code>buffalo_l</code></b> (512d faces, including video preview thumbnails) run on your own CPU or CUDA GPU with batched indexing — zero cloud inference, plus deterministic offline stubs for dev and tests.</p>
     </td>
     <td width="50%" valign="top">
       <h3>Isolated Read-Only Sidecar</h3>
@@ -44,14 +44,14 @@ Read-only Proton Drive sync, local semantic & face search on your own hardware, 
       <p>15-minute incremental syncs early-stop on unchanged pages (with 24h or on-demand <b>Full reconcile</b>). Originals stream on demand into a bounded LRU cache served with HTTP <code>206 Partial Content</code>.</p>
     </td>
     <td width="50%" valign="top">
-      <h3>Hybrid Search &amp; Smart Collections</h3>
-      <p>Combine natural language, People, clickable Tag chips, video thumbnail search, <code>from:</code>/<code>to:</code> dates, and recurring rules (<i>weekends</i>, <i>16th of every month</i>) — then 1-click <b>Save as Smart Collection</b>.</p>
+      <h3>Hybrid Search, Places &amp; Smart Collections</h3>
+      <p>Combine natural language, People, clickable Tag &amp; offline GPS Place chips (<code>City, Country</code>), video thumbnail search, <code>from:</code>/<code>to:</code> dates, and recurring rules (<i>weekends</i>, <i>16th of every month</i>) — then 1-click <b>Save as Smart Collection</b>.</p>
     </td>
   </tr>
   <tr>
     <td width="50%" valign="top">
-      <h3>Multi-Prototype Faces</h3>
-      <p>Up to <code>HUB_FACE_MAX_PROTOTYPES</code> diverse prototypes per Person with distinct-Person margin checks, interactive Lightbox face boxes, <b>Quick Label</b> onboarding, aliases, splits, merges, and <b>Re-match faces</b>.</p>
+      <h3>Multi-Prototype Faces &amp; Cluster Inspector</h3>
+      <p>Up to <code>HUB_FACE_MAX_PROTOTYPES</code> diverse prototypes per Person with distinct-Person margin checks, interactive Lightbox face boxes, <b>Quick Label</b> onboarding, aliases, splits, merges, <b>Re-match faces</b>, and per-cluster face inspection/cherry-picking.</p>
     </td>
     <td width="50%" valign="top">
       <h3>Secure LAN &amp; Tailnet Pairing</h3>
@@ -69,19 +69,19 @@ Read-only Proton Drive sync, local semantic & face search on your own hardware, 
     <td width="50%" align="center" valign="top">
       <img src="docs/assets/ui-timeline-search.png" alt="Timeline hybrid natural-language search with parsed chips and Save as Smart Collection" width="100%" /><br />
       <b>Timeline &amp; Hybrid Search</b><br />
-      <sub>Natural-language parsing (<code>Elena beach 2025</code>), People &amp; Tag chips, video thumbnail search, and inline <b>Save as Smart Collection</b>.</sub>
+      <sub>Natural-language parsing (<code>Elena beach 2025</code>), People/Tag/Place chips, sticky month headers, Year quick-jump, infinite scroll, "On This Day" Memories, and inline <b>Save as Smart Collection</b>.</sub>
     </td>
     <td width="50%" align="center" valign="top">
       <img src="docs/assets/ui-lightbox-faces.png" alt="Lightbox viewer showing full-resolution status bar and interactive gold face detection boxes" width="100%" /><br />
       <b>Lightbox &amp; Face Tagging</b><br />
-      <sub>On-demand full-resolution status bar, Prev/Next/Esc &amp; swipe navigation, EXIF/tags, and clickable face boxes for tagging or splitting.</sub>
+      <sub>On-demand full-resolution status bar, prefetched Prev/Next navigation, <b>Download original</b>, Place badge, face-box toggle, <b>Find similar</b>, and clickable face boxes for tagging or splitting.</sub>
     </td>
   </tr>
   <tr>
     <td width="50%" align="center" valign="top">
       <img src="docs/assets/ui-people.png" alt="People and Face Onboarding view with named people, aliases, Re-match faces, Quick Label, and unnamed clusters" width="100%" /><br />
       <b>People &amp; Quick Label</b><br />
-      <sub>Multi-prototype People cards with aliases, merge/inspect pagination, <b>Re-match faces</b>, and fastest-first unnamed cluster review.</sub>
+      <sub>Multi-prototype People cards with aliases, <b>Re-match faces</b>, and a cluster face inspector to cherry-pick <b>Split / Assign / Ignore</b> inside mixed unnamed clusters.</sub>
     </td>
     <td width="50%" align="center" valign="top">
       <img src="docs/assets/ui-events.png" alt="Events page showing auto-grouped trips with 16:9 cover thumbnails and date spans" width="100%" /><br />
@@ -97,7 +97,7 @@ Read-only Proton Drive sync, local semantic & face search on your own hardware, 
   <div align="center">
     <img src="docs/assets/ui-settings-pairing.png" alt="Settings page showing sync status, LRU cache, paired device, 6-digit pairing PIN with countdown, and QR payload" width="900" />
   </div>
-  <p align="center"><sub>Host-PC admin console (loopback-only): Proton sign-in, incremental sync &amp; full reconcile, original media LRU cache, OCR status, and short-lived 6-digit PIN + QR payload with live expiry countdown.</sub></p>
+  <p align="center"><sub>Host-PC admin console (loopback-only): Proton sign-in, incremental sync &amp; full reconcile, offline Places backfill, pending video-face indexing, original media LRU cache, OCR status, and short-lived 6-digit PIN + QR payload with live expiry countdown.</sub></p>
 </details>
 
 ## How It Works
@@ -183,7 +183,7 @@ Open `http://127.0.0.1:8787`, navigate to **Settings → Sync now**, then browse
    cp .env.example .env
    # Set HUB_SOURCE_MODE=proton, HUB_ML_BACKEND=real, and HUB_ML_DEVICE=auto
    ```
-   `.env.example` documents every `HubSettings` option, including sync reconciliation, OCR, face prototypes, and video thumbnail indexing.
+   `.env.example` documents every `HubSettings` option, including sync reconciliation, OCR, face prototypes, batched indexing (`HUB_INDEX_BATCH_SIZE`), video thumbnail faces (`HUB_DETECT_VIDEO_FACES`), and offline GPS Places (reverse-geocoded locally with the bundled GeoNames dataset; zero network calls).
 3. Launch the hub with one command (runs from repo root so `.env` and relative paths resolve cleanly, and automatically spawns and supervises the TypeScript Proton Connector sidecar on `Ctrl+C` / `SIGTERM`):
    ```bash
    uv run --project services/hub proton-photo-hub serve
