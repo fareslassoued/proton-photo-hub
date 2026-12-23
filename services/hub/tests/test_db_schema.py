@@ -77,7 +77,7 @@ def test_migrate_creates_all_tables_and_is_idempotent(tmp_path: Path) -> None:
         assert "last_full_sync_at" in sync_cols
 
         applied = db.connection.execute("SELECT COUNT(*) FROM schema_migrations").fetchone()[0]
-        assert applied == 5
+        assert applied == 6
 
         prototype_cols = {
             row[1]

@@ -3,7 +3,7 @@
 - change: v02-hub-places-video-perf
 - mode: deep
 - lens: grill-with-docs
-- phase: implement
+- phase: review
 - gate: none
 - owner: opencode-go/deepseek-v4.1-flash
 - variant: high
@@ -19,5 +19,7 @@
 - Root doc updates (`README.md`, `NOTICE`, `.env.example`, `CHANGELOG.md`) are deferred to Wave 2 after both parallel tracks merge.
 
 ## Handoff
-- Phase 1 OpenSpec artifacts authored and validated against locked shared API contract.
-- Ready for Phase 2 implementation in isolated worktree.
+- Phase 2 implemented on `t3/hub-places-video-perf`; ready for Phase 3 review.
+- Verified: `uv sync --directory services/hub --python 3.12` (synced `reverse-geocode>=1.6`), `uv run --directory services/hub ruff check src tests` (all checks passed), `uv run --directory services/hub pytest` (91 passed, zero warnings), `openspec validate v02-hub-places-video-perf --strict --no-interactive` (valid).
+- Proton connector built locally (gitignored) for `test_launcher.py`; no connector files committed.
+- `index_model_version` unchanged; DDL executed statement-by-statement inside `Database.transaction()`; `/media/years` and `/media/memories` registered before `/media/{uid}`.

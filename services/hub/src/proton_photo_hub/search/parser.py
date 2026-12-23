@@ -98,6 +98,7 @@ class ParsedQuery:
     camera_contains: str | None = None
     ocr_query: str | None = None
     has_text: bool = False
+    place_contains: str | None = None
 
 
 def _day_bounds(year: int, month: int, day: int) -> tuple[str, str]:
@@ -444,9 +445,10 @@ def parse_query(
     query: str,
     *,
     known_people: list[str],
+    known_places: list[str] | None = None,
     reference_date: date | None = None,
 ) -> ParsedQuery:
-    """Extract known Person names/aliases, recurring calendar hints, and metadata filters."""
+    """Extract known Person names/aliases, Place hints, calendar hints, and metadata filters."""
     raw = query.strip()
     if not raw:
         return ParsedQuery(
@@ -459,6 +461,16 @@ def parse_query(
 
     ref = reference_date or date.today()
     working = raw
+    place_contains: str | None = None
+    quoted_place = re.search(r'\bplace:"([^"]+)"', working, flags=re.IGNORECASE)
+    if quoted_place:
+        place_contains = quoted_place.group(1).strip() or None
+        working = _mask_span(working, quoted_place.start(), quoted_place.end())
+    else:
+        plain_place = re.search(r"\bplace:([^\s]+)", working, flags=re.IGNORECASE)
+        if plain_place:
+            place_contains = plain_place.group(1).strip().strip('"') or None
+            working = _mask_span(working, plain_place.start(), plain_place.end())
     (
         working,
         media_type,
@@ -485,6 +497,21 @@ def parse_query(
         working, ref
     )
 
+    if place_contains is None and known_places:
+        candidates = sorted(
+            {p.strip() for p in known_places if p and len(p.strip()) >= 3},
+            key=lambda name: (-len(name), name.lower(), name),
+        )
+        for place_name in candidates:
+            pattern = re.compile(
+                rf"(?<!\w){re.escape(place_name)}(?!\w)", flags=re.IGNORECASE
+            )
+            match = pattern.search(working)
+            if match:
+                place_contains = place_name
+                working = _mask_span(working, match.start(), match.end())
+                break
+
     tokens = [tok for tok in working.split() if tok]
     has_any_filter = any(
         [
@@ -500,6 +527,7 @@ def parse_query(
             camera_contains is not None,
             ocr_query is not None,
             has_text,
+            place_contains is not None,
         ]
     )
     if has_any_filter:
@@ -525,4 +553,5 @@ def parse_query(
         camera_contains=camera_contains,
         ocr_query=ocr_query,
         has_text=has_text,
+        place_contains=place_contains,
     )

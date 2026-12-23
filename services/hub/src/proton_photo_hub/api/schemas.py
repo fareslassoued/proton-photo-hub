@@ -30,6 +30,16 @@ class TagFaceRequest(BaseModel):
     person_name: str | None = None
 
 
+class AssignFacesRequest(BaseModel):
+    detection_ids: list[int] = Field(default_factory=list)
+    person_id: int | None = None
+    person_name: str | None = None
+
+
+class IgnoreFacesRequest(BaseModel):
+    detection_ids: list[int] = Field(default_factory=list)
+
+
 class CreateCollectionRequest(BaseModel):
     name: str = Field(min_length=1, max_length=160)
     kind: str = Field(pattern="^(manual|smart)$")

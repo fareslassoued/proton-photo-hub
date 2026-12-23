@@ -23,6 +23,7 @@ from proton_photo_hub.ml.embeddings import SemanticEmbedder, create_semantic_emb
 from proton_photo_hub.ml.faces import FaceAnalyzer, create_face_analyzer
 from proton_photo_hub.ml.indexer import VisualIndexer
 from proton_photo_hub.ml.ocr import OcrEngine, create_ocr_engine
+from proton_photo_hub.ml.places import OfflinePlaceResolver
 from proton_photo_hub.search.engine import HybridSearchEngine
 from proton_photo_hub.sources.base import MediaSource
 from proton_photo_hub.sources.local_folder import LocalFolderSource
@@ -75,6 +76,7 @@ class HubContext:
     people_service: PeopleService
     collection_service: CollectionService
     event_service: EventService
+    place_resolver: OfflinePlaceResolver
     pairing: PairingService
 
     def run_sync_pipeline(
@@ -123,6 +125,8 @@ class HubContext:
             total_ocr_text += final_ocr.with_text
             total_ocr_embedded += final_ocr.embedded
             total_ocr_failed += final_ocr.failed
+        if self.media_repo.get_place_status()["pending"] > 0:
+            self.place_resolver.resolve_pending_places(limit=2000)
         events = self.event_service.refresh_events()
         return {
             "sync": asdict(sync_result),
@@ -182,6 +186,8 @@ class HubContext:
             ocr_enabled=settings.ocr_enabled,
             ocr_min_embed_chars=settings.ocr_min_embed_chars,
             index_video_thumbnails=settings.index_video_thumbnails,
+            detect_video_faces=settings.detect_video_faces,
+            index_batch_size=settings.index_batch_size,
         )
         sync_engine = SyncEngine(
             db=db,
@@ -203,6 +209,12 @@ class HubContext:
             db=db,
             gap_hours=settings.event_gap_hours,
             min_items=settings.event_min_items,
+        )
+        place_resolver = OfflinePlaceResolver(
+            db=db,
+            event_service=event_service,
+            event_gap_hours=settings.event_gap_hours,
+            event_min_items=settings.event_min_items,
         )
         ctx = cls(
             settings=settings,
@@ -231,6 +243,7 @@ class HubContext:
             ),
             collection_service=CollectionService(db=db, search_engine=search_engine),
             event_service=event_service,
+            place_resolver=place_resolver,
             pairing=PairingService(db=db, pin_ttl_seconds=settings.pairing_pin_ttl_seconds),
         )
         ctx.scheduler = SyncScheduler(

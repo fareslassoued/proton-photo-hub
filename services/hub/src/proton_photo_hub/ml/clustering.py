@@ -169,6 +169,10 @@ class FaceClusteringService:
                 return None
         return best_person_id
 
+    def assign_or_queue(self, detection_id: int) -> int | None:
+        """Assign to an unambiguous matching Person, otherwise leave queued for clustering."""
+        return self.assign_new_detection(detection_id)
+
     def assign_new_detection(self, detection_id: int) -> int | None:
         """Auto-assign a newly extracted detection when unambiguously above threshold."""
         with self._lock:

@@ -12,6 +12,22 @@ IndexedStatus = Literal["pending", "indexed", "skipped", "failed"]
 CollectionKind = Literal["manual", "smart"]
 
 
+def format_place_label(
+    city: str | None, region: str | None, country: str | None
+) -> str | None:
+    """Format a human-readable Place label from resolved offline components."""
+    cleaned_city = (city or "").strip() or None
+    cleaned_region = (region or "").strip() or None
+    cleaned_country = (country or "").strip() or None
+    if (
+        cleaned_city
+        and cleaned_country
+        and cleaned_city.lower() != cleaned_country.lower()
+    ):
+        return f"{cleaned_city}, {cleaned_country}"
+    return cleaned_city or cleaned_region or cleaned_country
+
+
 @dataclass(frozen=True)
 class MediaItemRecord:
     id: int
@@ -37,6 +53,15 @@ class MediaItemRecord:
     proton_tags: tuple[str, ...] = ()
     ocr_text: str | None = None
     ocr_status: str = "pending"
+    place_city: str | None = None
+    place_region: str | None = None
+    place_country: str | None = None
+    place_resolved: bool = False
+    video_faces_checked: bool = False
+
+    @property
+    def place_label(self) -> str | None:
+        return format_place_label(self.place_city, self.place_region, self.place_country)
 
 
 @dataclass(frozen=True)

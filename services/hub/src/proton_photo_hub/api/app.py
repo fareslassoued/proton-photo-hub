@@ -15,6 +15,7 @@ from proton_photo_hub.api.routes import (
     media,
     pairing,
     people,
+    places,
     search,
     sync,
 )
@@ -46,6 +47,7 @@ def create_app(
     api_v1.include_router(sync.router)
     api_v1.include_router(media.router)
     api_v1.include_router(search.router)
+    api_v1.include_router(places.router)
     api_v1.include_router(people.router)
     api_v1.include_router(collections.router)
     api_v1.include_router(events.router)

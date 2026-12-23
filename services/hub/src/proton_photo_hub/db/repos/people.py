@@ -750,6 +750,79 @@ class PeopleRepository:
                 (media_id,),
             )
 
+    def list_cluster_faces(
+        self, cluster_id: int, *, limit: int = 120, offset: int = 0
+    ) -> tuple[list[dict[str, object]], int]:
+        with self._db.read() as conn:
+            total = int(
+                conn.execute(
+                    """
+                    SELECT COUNT(*)
+                    FROM face_detections fd
+                    JOIN media_items m ON m.id = fd.media_id
+                    WHERE fd.cluster_id = ? AND m.deleted_at IS NULL
+                    """,
+                    (cluster_id,),
+                ).fetchone()[0]
+            )
+            rows = conn.execute(
+                """
+                SELECT fd.id AS id, fd.media_id AS media_id, m.uid AS media_uid,
+                       m.filename AS filename, m.captured_at AS captured_at,
+                       fd.bbox_x AS bbox_x, fd.bbox_y AS bbox_y,
+                       fd.bbox_w AS bbox_w, fd.bbox_h AS bbox_h,
+                       fd.confidence AS confidence, fd.crop_path AS crop_path
+                FROM face_detections fd
+                JOIN media_items m ON m.id = fd.media_id
+                WHERE fd.cluster_id = ? AND m.deleted_at IS NULL
+                ORDER BY fd.id ASC
+                LIMIT ? OFFSET ?
+                """,
+                (cluster_id, limit, offset),
+            ).fetchall()
+        faces: list[dict[str, object]] = [
+            {
+                "id": int(row["id"]),
+                "media_id": int(row["media_id"]),
+                "media_uid": str(row["media_uid"]),
+                "filename": str(row["filename"]),
+                "captured_at": str(row["captured_at"]),
+                "bbox": (
+                    float(row["bbox_x"]),
+                    float(row["bbox_y"]),
+                    float(row["bbox_w"]),
+                    float(row["bbox_h"]),
+                ),
+                "confidence": float(row["confidence"]),
+                "crop_path": row["crop_path"],
+            }
+            for row in rows
+        ]
+        return faces, total
+
+    def ignore_detections(self, detection_ids: list[int]) -> int:
+        if not detection_ids:
+            return 0
+        unique_ids = list(dict.fromkeys(detection_ids))
+        with self._db.transaction() as conn:
+            placeholders = ",".join("?" for _ in unique_ids)
+            existing = conn.execute(
+                f"SELECT id FROM face_detections WHERE id IN ({placeholders})",
+                unique_ids,
+            ).fetchall()
+            existing_ids = [int(row["id"]) for row in existing]
+            if not existing_ids:
+                return 0
+            conn.executemany(
+                """
+                UPDATE face_detections
+                SET ignored = 1, person_id = NULL, cluster_id = NULL, manual_lock = 1
+                WHERE id = ?
+                """,
+                [(detection_id,) for detection_id in existing_ids],
+            )
+            return len(existing_ids)
+
     def delete_detections_for_media(self, media_id: int) -> None:
         with self._db.transaction() as conn:
             rows = conn.execute(
