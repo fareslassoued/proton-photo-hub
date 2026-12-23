@@ -26,6 +26,12 @@ export function SettingsPage() {
   const [ocrStatus, setOcrStatus] = useState<api.OcrStatus | null>(null);
   const [isRunningOcr, setIsRunningOcr] = useState(false);
   const [ocrSummary, setOcrSummary] = useState<string | null>(null);
+  const [indexStatus, setIndexStatus] = useState<api.IndexStatusResponse | null>(null);
+  const [isIndexing, setIsIndexing] = useState(false);
+  const [indexSummary, setIndexSummary] = useState<string | null>(null);
+  const [placesStatus, setPlacesStatus] = useState<api.PlacesStatus | null>(null);
+  const [isResolvingPlaces, setIsResolvingPlaces] = useState(false);
+  const [placesSummary, setPlacesSummary] = useState<string | null>(null);
   const [devices, setDevices] = useState<api.PairedDevice[]>([]);
   const [isLanClient, setIsLanClient] = useState(false);
   const [pinInfo, setPinInfo] = useState<api.PairingPinResponse | null>(null);
@@ -51,6 +57,22 @@ export function SettingsPage() {
         }
       } catch {
         setOcrStatus(null);
+      }
+      try {
+        if (typeof api.getIndexStatus === "function") {
+          const status = await api.getIndexStatus();
+          setIndexStatus(status ?? null);
+        }
+      } catch {
+        setIndexStatus(null);
+      }
+      try {
+        if (typeof api.getPlacesStatus === "function") {
+          const status = await api.getPlacesStatus();
+          setPlacesStatus(status ?? null);
+        }
+      } catch {
+        setPlacesStatus(null);
       }
       try {
         const devicesData = await api.listPairedDevices();
@@ -144,6 +166,57 @@ export function SettingsPage() {
       setError(err instanceof Error ? err.message : "OCR batch failed");
     } finally {
       setIsRunningOcr(false);
+    }
+  }
+
+  async function handleIndexPending() {
+    if (isIndexing || isLanClient || running) return;
+    setIndexSummary(null);
+    setError(null);
+    setIsIndexing(true);
+    try {
+      if (typeof api.runIndex !== "function") {
+        throw new Error("Indexing is unavailable");
+      }
+      const res = await api.runIndex(500);
+      if (!res) throw new Error("Index run returned no result");
+      const pending = res.counts?.videos_pending_face_scan;
+      setIndexSummary(
+        `Index run: ${res.index.indexed} indexed, ${res.index.skipped} skipped, ${res.index.failed} failed` +
+          (typeof pending === "number" ? ` · ${pending} video faces pending` : "")
+      );
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Index run failed");
+    } finally {
+      setIsIndexing(false);
+    }
+  }
+
+  async function handleResolvePlaces() {
+    if (isResolvingPlaces || isLanClient) return;
+    setPlacesSummary(null);
+    setError(null);
+    setIsResolvingPlaces(true);
+    try {
+      if (typeof api.backfillPlaces !== "function") {
+        throw new Error("Places backfill is unavailable");
+      }
+      const res = await api.backfillPlaces(2000);
+      if (!res) throw new Error("Places backfill returned no result");
+      const status = res.status;
+      if (status) setPlacesStatus(status);
+      setPlacesSummary(
+        `Places backfill: resolved ${res.updated} of ${res.processed} geotagged items` +
+          (status
+            ? ` (${status.resolved} resolved, ${status.pending} pending, ${status.distinct_places} distinct places)`
+            : "")
+      );
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Places backfill failed");
+    } finally {
+      setIsResolvingPlaces(false);
     }
   }
 
@@ -270,6 +343,22 @@ export function SettingsPage() {
             <div className="muted">Sign in with Proton first before syncing.</div>
           )}
           {syncSummary && <div className="muted">{syncSummary}</div>}
+          {indexStatus && typeof indexStatus.counts?.videos_pending_face_scan === "number" && (
+            <div className="muted">
+              Video faces pending scan: {indexStatus.counts.videos_pending_face_scan}
+            </div>
+          )}
+          <div className="row">
+            <button
+              type="button"
+              className="secondary"
+              disabled={isLanClient || isIndexing || running}
+              onClick={() => void handleIndexPending()}
+            >
+              {isIndexing ? "Indexing..." : "Index pending"}
+            </button>
+          </div>
+          {indexSummary && <div className="muted">{indexSummary}</div>}
         </div>
 
         <div className="panel" style={{ display: "flex", flexDirection: "column", gap: "0.6rem" }}>
@@ -306,6 +395,30 @@ export function SettingsPage() {
             <div className="muted">Paused by default (set HUB_OCR_ENABLED=true to enable).</div>
           )}
           {ocrSummary && <div className="muted">{ocrSummary}</div>}
+        </div>
+
+        <div className="panel" style={{ display: "flex", flexDirection: "column", gap: "0.6rem" }}>
+          <h3>Places (Offline GPS)</h3>
+          <div>
+            <strong>
+              {placesStatus ? `${placesStatus.resolved} / ${placesStatus.geotagged_total}` : "..."}
+            </strong>{" "}
+            geotagged items resolved
+          </div>
+          <div className="muted">
+            {placesStatus
+              ? `${placesStatus.pending} pending · ${placesStatus.distinct_places} distinct places`
+              : "Loading places status..."}
+          </div>
+          <button
+            type="button"
+            className="secondary"
+            disabled={isLanClient || isResolvingPlaces}
+            onClick={() => void handleResolvePlaces()}
+          >
+            {isResolvingPlaces ? "Resolving places..." : "Resolve places"}
+          </button>
+          {placesSummary && <div className="muted">{placesSummary}</div>}
         </div>
       </div>
 

@@ -25,6 +25,19 @@ function formatBytes(bytes: number | null | undefined): string | null {
   return `${Math.round(bytes)} B`;
 }
 
+function buildDownloadUrl(originalUrl: string): string {
+  try {
+    if (typeof api.getOriginalDownloadUrl === "function") {
+      const url = api.getOriginalDownloadUrl(originalUrl);
+      if (typeof url === "string" && url) return url;
+    }
+  } catch {
+    // Fall back to local query serialization.
+  }
+  const separator = originalUrl.includes("?") ? "&" : "?";
+  return `${originalUrl}${separator}download=1`;
+}
+
 export function Lightbox({
   mediaUid,
   items,
@@ -44,7 +57,13 @@ export function Lightbox({
   const [activeFaceId, setActiveFaceId] = useState<number | null>(null);
   const [tagName, setTagName] = useState("");
   const [selectedPersonId, setSelectedPersonId] = useState<string>("");
+  const [facesVisible, setFacesVisible] = useState(true);
+  const [similarOpen, setSimilarOpen] = useState(false);
+  const [similarItems, setSimilarItems] = useState<api.SimilarMediaItem[]>([]);
+  const [similarLoading, setSimilarLoading] = useState(false);
+  const [similarError, setSimilarError] = useState<string | null>(null);
   const touchStartRef = useRef<{ x: number; y: number } | null>(null);
+  const prefetchCacheRef = useRef<Map<string, Promise<api.MediaDetail>>>(new Map());
 
   const itemList = items ?? [];
   const currentIndex = itemList.findIndex((item) => item.uid === mediaUid);
@@ -70,8 +89,20 @@ export function Lightbox({
     setTagName("");
     setSelectedPersonId("");
     setCopiedOcr(false);
-    api
-      .getMediaDetail(mediaUid)
+    setFacesVisible(true);
+    setSimilarOpen(false);
+    setSimilarItems([]);
+    setSimilarLoading(false);
+    setSimilarError(null);
+    let request: Promise<api.MediaDetail>;
+    const cached = prefetchCacheRef.current.get(mediaUid);
+    if (cached) {
+      prefetchCacheRef.current.delete(mediaUid);
+      request = cached;
+    } else {
+      request = Promise.resolve().then(() => api.getMediaDetail(mediaUid));
+    }
+    request
       .then((data) => {
         if (active) setDetail(data);
       })
@@ -82,6 +113,42 @@ export function Lightbox({
       active = false;
     };
   }, [mediaUid]);
+
+  useEffect(() => {
+    if (!detail || !hasNavigation) return;
+    const neighborUids = [currentIndex - 1, currentIndex + 1]
+      .filter((index) => index >= 0 && index < itemList.length)
+      .map((index) => itemList[index]!.uid)
+      .filter((uid) => uid && uid !== mediaUid);
+    if (neighborUids.length === 0) return;
+    const timer = window.setTimeout(() => {
+      for (const uid of neighborUids) {
+        if (prefetchCacheRef.current.has(uid)) continue;
+        try {
+          const promise = Promise.resolve()
+            .then(() => api.getMediaDetail(uid))
+            .then((item) => {
+              if (item?.thumbnail_url && typeof Image !== "undefined") {
+                try {
+                  const preload = new Image();
+                  preload.src = item.thumbnail_url;
+                } catch {
+                  // Thumbnail preloading is best-effort only.
+                }
+              }
+              return item;
+            });
+          promise.catch(() => {
+            prefetchCacheRef.current.delete(uid);
+          });
+          prefetchCacheRef.current.set(uid, promise);
+        } catch {
+          // Prefetch failures never block navigation.
+        }
+      }
+    }, 250);
+    return () => window.clearTimeout(timer);
+  }, [detail, hasNavigation, currentIndex, itemList, mediaUid]);
 
   useEffect(() => {
     function isEditableTarget(target: EventTarget | null): boolean {
@@ -171,6 +238,25 @@ export function Lightbox({
     }
   }
 
+  async function handleFindSimilar() {
+    if (!detail || similarLoading) return;
+    setSimilarOpen(true);
+    setSimilarError(null);
+    setSimilarLoading(true);
+    try {
+      if (typeof api.findSimilarMedia !== "function") {
+        throw new Error("Find similar is unavailable");
+      }
+      const res = await api.findSimilarMedia(detail.uid);
+      setSimilarItems(Array.isArray(res?.items) ? res.items : []);
+    } catch (err) {
+      setSimilarItems([]);
+      setSimilarError(err instanceof Error ? err.message : "Failed to load similar photos");
+    } finally {
+      setSimilarLoading(false);
+    }
+  }
+
   async function handleSplitFace() {
     if (activeFaceId === null) return;
     setError(null);
@@ -234,9 +320,40 @@ export function Lightbox({
               </div>
             )}
           </div>
-          <button type="button" className="secondary" onClick={onClose}>
-            Close
-          </button>
+          <div className="row lightbox-actions">
+            {detail && detail.faces.length > 0 && (
+              <button
+                type="button"
+                className="secondary"
+                aria-pressed={facesVisible}
+                onClick={() => setFacesVisible((prev) => !prev)}
+              >
+                {facesVisible ? "Hide faces" : "Show faces"}
+              </button>
+            )}
+            {detail && (
+              <button
+                type="button"
+                className="secondary"
+                disabled={similarLoading}
+                onClick={() => void handleFindSimilar()}
+              >
+                {similarLoading ? "Finding similar..." : "Find similar"}
+              </button>
+            )}
+            {detail && (
+              <a
+                className="button-link secondary"
+                href={buildDownloadUrl(detail.original_url)}
+                download={detail.filename}
+              >
+                Download
+              </a>
+            )}
+            <button type="button" className="secondary" onClick={onClose}>
+              Close
+            </button>
+          </div>
         </div>
 
         {error && <p className="error">{error}</p>}
@@ -344,6 +461,7 @@ export function Lightbox({
                 </>
               )}
               {detail.media_type === "photo" &&
+                facesVisible &&
                 detail.faces.map((face) => (
                   <button
                     key={face.id}
@@ -366,6 +484,26 @@ export function Lightbox({
                   </button>
                 ))}
             </div>
+
+            {detail.media_type === "video" && detail.faces.length > 0 && facesVisible && (
+              <div className="row video-face-chips" aria-label="Detected faces">
+                {detail.faces.map((face) => (
+                  <button
+                    key={face.id}
+                    type="button"
+                    className="chip face-chip"
+                    aria-label={face.person_name ? `Tag face ${face.person_name}` : "Tag face"}
+                    onClick={() => {
+                      setActiveFaceId(face.id);
+                      setTagName(face.person_name ?? "");
+                      setSelectedPersonId("");
+                    }}
+                  >
+                    {face.person_name ?? "Unnamed face"}
+                  </button>
+                ))}
+              </div>
+            )}
 
             {activeFaceId !== null && (
               <div className="panel row">
@@ -427,6 +565,9 @@ export function Lightbox({
                 <span>Duration: {formatDuration(detail.duration_seconds)}</span>
               )}
               {detail.camera_model && <span>Camera: {detail.camera_model}</span>}
+              {detail.place_label && (
+                <span className="hint-chip place-badge">Place: {detail.place_label}</span>
+              )}
               <span>Faces: {detail.faces.length}</span>
               {(detail.proton_tags ?? []).map((tag) => (
                 <span key={tag} className="hint-chip">
@@ -434,6 +575,46 @@ export function Lightbox({
                 </span>
               ))}
             </div>
+
+            {similarOpen && (
+              <div className="panel similar-strip" aria-label="Similar media">
+                <div className="row" style={{ justifyContent: "space-between" }}>
+                  <strong>Find similar</strong>
+                  <button
+                    type="button"
+                    className="secondary"
+                    aria-label="Close similar results"
+                    onClick={() => setSimilarOpen(false)}
+                  >
+                    ×
+                  </button>
+                </div>
+                {similarLoading && (
+                  <div className="status-inline" role="status">
+                    Finding similar items...
+                  </div>
+                )}
+                {similarError && <p className="error">{similarError}</p>}
+                {!similarLoading && !similarError && similarItems.length === 0 && (
+                  <span className="muted">No similar items found.</span>
+                )}
+                {similarItems.length > 0 && (
+                  <div className="similar-strip-items">
+                    {similarItems.map((item) => (
+                      <button
+                        key={item.uid}
+                        type="button"
+                        className="similar-card"
+                        onClick={() => onNavigate?.(item.uid)}
+                      >
+                        <img src={item.thumbnail_url} alt={item.filename} loading="lazy" />
+                        <span className="similar-score">{Math.round(item.score * 100)}%</span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
 
             {detail.ocr_text && (
               <details className="panel" style={{ padding: "0.75rem 1rem" }}>

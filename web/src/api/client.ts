@@ -94,6 +94,10 @@ export interface MediaItem {
   proton_tags?: string[];
   ocr_text?: string | null;
   ocr_status?: string;
+  place_city?: string | null;
+  place_region?: string | null;
+  place_country?: string | null;
+  place_label?: string | null;
   captured_at: string;
   thumbnail_url: string;
   original_url: string;
@@ -124,6 +128,68 @@ export interface SearchTagCount {
   count: number;
 }
 
+export interface SearchPlaceCount {
+  label: string;
+  city?: string | null;
+  country?: string | null;
+  count: number;
+}
+
+export interface PlacesStatus {
+  geotagged_total: number;
+  resolved: number;
+  pending: number;
+  distinct_places: number;
+}
+
+export interface PlacesBackfillResponse {
+  processed: number;
+  updated: number;
+  events_refreshed: boolean;
+  status: PlacesStatus;
+}
+
+export interface YearCount {
+  year: number;
+  count: number;
+}
+
+export interface MemoriesResponse {
+  month: number;
+  day: number;
+  items: MediaItem[];
+  years: number[];
+}
+
+export interface SimilarMediaItem extends MediaItem {
+  score: number;
+}
+
+export interface SimilarMediaResponse {
+  source_uid: string;
+  items: SimilarMediaItem[];
+}
+
+export interface ClusterFace {
+  id: number;
+  media_id: number;
+  media_uid: string;
+  filename: string;
+  captured_at: string;
+  bbox: { x: number; y: number; w: number; h: number };
+  confidence: number;
+  crop_url: string;
+  thumbnail_url: string;
+}
+
+export interface ClusterFacesResponse {
+  cluster_id: number;
+  total: number;
+  limit: number;
+  offset: number;
+  faces: ClusterFace[];
+}
+
 export interface RematchPeopleResponse {
   people_updated: number;
   matched_faces: number;
@@ -135,12 +201,15 @@ export interface IndexCounts {
   photo: Record<string, number>;
   video: Record<string, number>;
   videos_with_thumbnails_skipped: number;
+  videos_pending_face_scan?: number;
 }
 
 export interface IndexStatusResponse {
   model_version: string;
   index_video_thumbnails: boolean;
   counts: IndexCounts;
+  detect_video_faces?: boolean;
+  index_batch_size?: number;
 }
 
 export interface IndexRunResponse {
@@ -168,6 +237,7 @@ export interface ParsedQuery {
   camera_contains?: string | null;
   ocr_query?: string | null;
   has_text?: boolean;
+  place_contains?: string | null;
 }
 
 export interface SearchResponse {
@@ -377,10 +447,59 @@ export function getMediaDetail(uid: string): Promise<MediaDetail> {
   return requestJson<MediaDetail>(`/media/${encodeURIComponent(uid)}`);
 }
 
+export function getOriginalDownloadUrl(originalUrl: string): string {
+  if (!originalUrl) return originalUrl;
+  const hashIndex = originalUrl.indexOf("#");
+  const hash = hashIndex >= 0 ? originalUrl.slice(hashIndex) : "";
+  const withoutHash = hashIndex >= 0 ? originalUrl.slice(0, hashIndex) : originalUrl;
+  const queryIndex = withoutHash.indexOf("?");
+  const path = queryIndex >= 0 ? withoutHash.slice(0, queryIndex) : withoutHash;
+  const query = queryIndex >= 0 ? withoutHash.slice(queryIndex + 1) : "";
+  const params = new URLSearchParams(query);
+  params.set("download", "1");
+  return `${path}?${params.toString()}${hash}`;
+}
+
+export function listMediaYears(mediaType?: string): Promise<{ years: YearCount[] }> {
+  const qs = new URLSearchParams();
+  if (mediaType) qs.set("media_type", mediaType);
+  const suffix = qs.toString() ? `?${qs.toString()}` : "";
+  return requestJson<{ years: YearCount[] }>(`/media/years${suffix}`);
+}
+
+export function listMemories(params?: {
+  month?: number;
+  day?: number;
+  window_days?: number;
+  limit?: number;
+}): Promise<MemoriesResponse> {
+  const qs = new URLSearchParams();
+  if (params?.month !== undefined) qs.set("month", String(params.month));
+  if (params?.day !== undefined) qs.set("day", String(params.day));
+  if (params?.window_days !== undefined) qs.set("window_days", String(params.window_days));
+  if (params?.limit !== undefined) qs.set("limit", String(params.limit));
+  const suffix = qs.toString() ? `?${qs.toString()}` : "";
+  return requestJson<MemoriesResponse>(`/media/memories${suffix}`);
+}
+
+export function findSimilarMedia(
+  uid: string,
+  params?: { limit?: number; min_score?: number }
+): Promise<SimilarMediaResponse> {
+  const qs = new URLSearchParams();
+  if (params?.limit !== undefined) qs.set("limit", String(params.limit));
+  if (params?.min_score !== undefined) qs.set("min_score", String(params.min_score));
+  const suffix = qs.toString() ? `?${qs.toString()}` : "";
+  return requestJson<SimilarMediaResponse>(
+    `/media/${encodeURIComponent(uid)}/similar${suffix}`
+  );
+}
+
 export async function searchMedia(params: {
   q?: string;
   person_ids?: number[];
   tags?: string[];
+  place?: string;
   date_from?: string;
   date_to?: string;
   media_type?: string;
@@ -400,6 +519,7 @@ export async function searchMedia(params: {
   for (const tag of params.tags ?? []) {
     qs.append("tag", tag);
   }
+  if (params.place) qs.set("place", params.place);
   if (params.date_from) qs.set("date_from", params.date_from);
   if (params.date_to) qs.set("date_to", params.date_to);
   if (params.media_type) qs.set("media_type", params.media_type);
@@ -425,6 +545,21 @@ export function rematchPeople(): Promise<RematchPeopleResponse> {
 
 export function listSearchTags(): Promise<{ tags: SearchTagCount[] }> {
   return requestJson<{ tags: SearchTagCount[] }>(`/search/tags`);
+}
+
+export function listSearchPlaces(): Promise<{ places: SearchPlaceCount[] }> {
+  return requestJson<{ places: SearchPlaceCount[] }>(`/search/places`);
+}
+
+export function getPlacesStatus(): Promise<PlacesStatus> {
+  return requestJson<PlacesStatus>(`/places/status`);
+}
+
+export function backfillPlaces(limit = 2000): Promise<PlacesBackfillResponse> {
+  return requestJson<PlacesBackfillResponse>(
+    `/places/backfill?limit=${encodeURIComponent(String(limit))}`,
+    { method: "POST" }
+  );
 }
 
 export function getIndexStatus(): Promise<IndexStatusResponse> {
@@ -479,6 +614,37 @@ export function splitFaces(
   detectionIds: number[]
 ): Promise<{ cluster_id: number; detection_count: number }> {
   return requestJson(`/faces/split`, {
+    method: "POST",
+    body: JSON.stringify({ detection_ids: detectionIds }),
+  });
+}
+
+export function listClusterFaces(
+  clusterId: number,
+  params?: { limit?: number; offset?: number }
+): Promise<ClusterFacesResponse> {
+  const qs = new URLSearchParams();
+  if (params?.limit !== undefined) qs.set("limit", String(params.limit));
+  if (params?.offset !== undefined) qs.set("offset", String(params.offset));
+  const suffix = qs.toString() ? `?${qs.toString()}` : "";
+  return requestJson<ClusterFacesResponse>(
+    `/clusters/${encodeURIComponent(String(clusterId))}/faces${suffix}`
+  );
+}
+
+export function assignFaces(payload: {
+  detection_ids: number[];
+  person_id?: number;
+  person_name?: string;
+}): Promise<Person> {
+  return requestJson<Person>(`/faces/assign`, {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function ignoreFaces(detectionIds: number[]): Promise<{ ignored_count: number }> {
+  return requestJson<{ ignored_count: number }>(`/faces/ignore`, {
     method: "POST",
     body: JSON.stringify({ detection_ids: detectionIds }),
   });
