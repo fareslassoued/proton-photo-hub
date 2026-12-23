@@ -126,7 +126,7 @@ class HubContext:
             total_ocr_embedded += final_ocr.embedded
             total_ocr_failed += final_ocr.failed
         if self.media_repo.get_place_status()["pending"] > 0:
-            self.place_resolver.resolve_pending_places(limit=2000)
+            self.place_resolver.resolve_pending_places(limit=2000, refresh_events=False)
         events = self.event_service.refresh_events()
         return {
             "sync": asdict(sync_result),

@@ -405,6 +405,23 @@ def test_search_place_filter_escaping_smart_collection_and_places_endpoint(
         assert [hit.item.uid for hit in combined.results] == ["place-video"]
         literal = engine.search("", filters=SearchFilters(place_contains="100%"))
         assert [hit.item.uid for hit in literal.results] == ["place-percent"]
+        by_label = engine.search(
+            "", filters=SearchFilters(place_contains="Testville, Testland")
+        )
+        assert {hit.item.uid for hit in by_label.results} == {"place-photo", "place-video"}
+        disambiguated = engine.search(
+            "", filters=SearchFilters(place_contains="Otherton, Testland")
+        )
+        assert [hit.item.uid for hit in disambiguated.results] == ["place-other"]
+        wrong_country = engine.search(
+            "", filters=SearchFilters(place_contains="Testville, Wrongland")
+        )
+        assert wrong_country.results == []
+        explicit_label = engine.search('place:"Testville, Testland"')
+        assert {hit.item.uid for hit in explicit_label.results} == {
+            "place-photo",
+            "place-video",
+        }
 
         smart = group_repo.create_collection(
             "Testville Smart", kind="smart", smart_query="Testville"
@@ -471,6 +488,31 @@ def test_stub_and_real_embed_images_batch_pooling_and_fallback(tmp_path: Path) -
 
         def __call__(self, **inputs: object) -> dict[str, np.ndarray]:
             return {"last_hidden_state": inputs["hidden"]}  # type: ignore[return-value]
+
+    encoded_batches: list[tuple[list[dict[str, object]], int]] = []
+
+    class _FakeEncodeModel:
+        def encode(
+            self,
+            inputs: object,
+            *,
+            batch_size: int,
+            normalize_embeddings: bool,
+            convert_to_numpy: bool,
+        ) -> np.ndarray:
+            assert isinstance(inputs, list) and len(inputs) == 2
+            assert all(isinstance(item, dict) and set(item) == {"image"} for item in inputs)
+            assert normalize_embeddings is True and convert_to_numpy is True
+            encoded_batches.append((inputs, batch_size))
+            return np.array([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], dtype=np.float32)
+
+    encode_embedder = EmbeddingGemma2Embedder(dim=3, device="cpu")
+    encode_embedder._load = lambda: _FakeEncodeModel()  # type: ignore[method-assign]
+    encode_batched = encode_embedder.embed_images(images)
+    assert len(encode_batched) == 2
+    assert encoded_batches and encoded_batches[0][1] == 2
+    assert np.allclose(encode_batched[0], np.array([1.0, 0.0, 0.0], dtype=np.float32))
+    assert np.allclose(encode_batched[1], np.array([0.0, 1.0, 0.0], dtype=np.float32))
 
     embedder = EmbeddingGemma2Embedder(dim=3, device="cpu")
     embedder._load = lambda: _FakeModel()  # type: ignore[method-assign]
@@ -873,6 +915,14 @@ async def test_daily_driver_media_routes_years_memories_similar_download_and_cac
         videos_only = (await local.get("/api/v1/media/years?media_type=video")).json()
         assert videos_only["years"] == [{"year": 2025, "count": 1}]
 
+        now = datetime.now(UTC)
+        default_memories = await local.get("/api/v1/media/memories?limit=24")
+        assert default_memories.status_code == 200
+        default_body = default_memories.json()
+        assert default_body["month"] == now.month and default_body["day"] == now.day
+        assert all(
+            item["uid"] != "years-current" for item in default_body["items"]
+        )
         memories = (
             await local.get("/api/v1/media/memories?month=7&day=12&window_days=1&limit=24")
         ).json()
@@ -1080,7 +1130,6 @@ async def test_places_api_status_backfill_loopback_and_index_status_fields(
         assert payload["detect_video_faces"] is True
         assert payload["index_batch_size"] == 8
         assert payload["counts"]["videos_pending_face_scan"] == 1
-        await local.post("/api/v1/search/places")
         places = (await local.get("/api/v1/search/places")).json()
         assert places == {
             "places": [
@@ -1141,6 +1190,8 @@ def test_people_service_assign_and_ignore_methods_directly(tmp_path: Path) -> No
         assert person.name == "Alex"
         assert people_repo.get_cluster(cluster.id).retired is True
         assert len(people_repo.list_prototypes_for_person(person.id)) == 1
+        assert people_repo.get_detection(det_one.id).cluster_id is None
+        assert people_repo.get_detection(det_two.id).cluster_id is None
 
         ignored_count = service.ignore_detections([det_one.id, det_two.id])
         assert ignored_count == 2
@@ -1150,5 +1201,104 @@ def test_people_service_assign_and_ignore_methods_directly(tmp_path: Path) -> No
             service.assign_detections([], person_name="Alex")
         with pytest.raises(ValueError):
             service.ignore_detections([])
+
+        # Cherry-picking a subset from an unnamed mixed cluster must detach those faces
+        # so cluster inspection and later cluster-wide naming cannot steal them.
+        mixed = people_repo.create_cluster()
+        first = people_repo.add_detection(
+            media_id=media_id,
+            bbox=(0.1, 0.1, 0.2, 0.2),
+            confidence=0.99,
+            embedding=_basis(512, (10, 1.0)),
+            cluster_id=mixed.id,
+        )
+        second = people_repo.add_detection(
+            media_id=media_id,
+            bbox=(0.2, 0.2, 0.2, 0.2),
+            confidence=0.98,
+            embedding=_basis(512, (7, 1.0)),
+            cluster_id=mixed.id,
+        )
+        third = people_repo.add_detection(
+            media_id=media_id,
+            bbox=(0.3, 0.3, 0.2, 0.2),
+            confidence=0.97,
+            embedding=_basis(512, (7, 0.99), (8, 0.1)),
+            cluster_id=mixed.id,
+        )
+        alex = service.assign_detections([first.id], person_name="Alex1")
+        assert people_repo.get_detection(first.id).cluster_id is None
+        assert people_repo.get_cluster(mixed.id).retired is False
+        visible = service.list_cluster_faces(mixed.id)
+        assert visible["total"] == 2
+        assert {face["id"] for face in visible["faces"]} == {second.id, third.id}
+        unnamed = {entry["id"]: entry for entry in service.list_unnamed_clusters()}
+        assert unnamed[mixed.id]["detection_count"] == 2
+        assert first.id not in unnamed[mixed.id]["sample_detection_ids"]
+        bob = service.name_cluster(mixed.id, "Bob")
+        assert people_repo.get_detection(first.id).person_id == alex.id
+        assert people_repo.get_detection(second.id).person_id == bob.id
+        assert people_repo.get_detection(third.id).person_id == bob.id
+
+        # Retroactive auto-matching also detaches faces from unnamed clusters.
+        retro_cluster = people_repo.create_cluster()
+        retro_det = people_repo.add_detection(
+            media_id=media_id,
+            bbox=(0.4, 0.4, 0.2, 0.2),
+            confidence=0.99,
+            embedding=_basis(512, (10, 1.0)),
+            cluster_id=retro_cluster.id,
+        )
+        matched = clustering.retroactive_match_unassigned(target_person_id=alex.id)
+        assert matched == 1
+        retro_after = people_repo.get_detection(retro_det.id)
+        assert retro_after.person_id == alex.id
+        assert retro_after.cluster_id is None
+        assert people_repo.get_cluster(retro_cluster.id).retired is True
+
+        # Ignoring a cluster must never override faces already assigned to a Person.
+        stale_cluster = people_repo.create_cluster()
+        assigned_det = people_repo.add_detection(
+            media_id=media_id,
+            bbox=(0.5, 0.5, 0.2, 0.2),
+            confidence=0.99,
+            embedding=_basis(512, (9, 1.0)),
+            cluster_id=stale_cluster.id,
+        )
+        people_repo.assign_detections_to_person_batch(
+            [assigned_det.id], alex.id, manual_lock=True, clear_cluster=True
+        )
+        service.ignore_cluster(stale_cluster.id, True)
+        assert people_repo.get_detection(assigned_det.id).ignored is False
+        assert people_repo.get_detection(assigned_det.id).person_id == alex.id
+    finally:
+        db.close()
+
+
+def test_memories_leap_year_window_expands_both_calendar_lengths(tmp_path: Path) -> None:
+    db = Database(tmp_path / "hub.sqlite")
+    db.migrate()
+    media_repo = MediaRepository(db)
+    try:
+        for uid, captured_at in (
+            ("mem-feb28", "2023-02-28T10:00:00+00:00"),
+            ("mem-feb29", "2024-02-29T10:00:00+00:00"),
+            ("mem-mar01", "2024-03-01T10:00:00+00:00"),
+        ):
+            media_repo.upsert(
+                uid=uid,
+                media_type="photo",
+                filename=f"{uid}.jpg",
+                captured_at=captured_at,
+            )
+        items, years = media_repo.list_memories(
+            month=3, day=1, window_days=1, exclude_year=2099
+        )
+        assert {item.uid for item in items} == {"mem-feb28", "mem-feb29", "mem-mar01"}
+        assert years == [2024, 2023]
+        items_feb, _ = media_repo.list_memories(
+            month=2, day=28, window_days=1, exclude_year=2099
+        )
+        assert {item.uid for item in items_feb} == {"mem-feb28", "mem-feb29", "mem-mar01"}
     finally:
         db.close()

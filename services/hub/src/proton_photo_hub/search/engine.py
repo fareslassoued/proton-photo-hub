@@ -151,20 +151,24 @@ class HybridSearchEngine:
             clauses.append("LOWER(COALESCE(m.camera_model, '')) LIKE ?")
             params.append(f"%{camera_contains.strip().lower()}%")
         if place_contains is not None and place_contains.strip():
-            escaped_place = (
-                place_contains.strip()
-                .lower()
-                .replace("\\", "\\\\")
-                .replace("%", "\\%")
-                .replace("_", "\\_")
-            )
-            place_pattern = f"%{escaped_place}%"
-            clauses.append(
-                "(LOWER(COALESCE(m.place_city, '')) LIKE ? ESCAPE '\\' "
-                "OR LOWER(COALESCE(m.place_region, '')) LIKE ? ESCAPE '\\' "
-                "OR LOWER(COALESCE(m.place_country, '')) LIKE ? ESCAPE '\\')"
-            )
-            params.extend([place_pattern, place_pattern, place_pattern])
+            # Match every comma-separated component (so a full "City, Country" label or
+            # explicit place:"Paris, France" works) against any stored place field.
+            place_parts = [
+                part.strip().lower()
+                for part in place_contains.split(",")
+                if part.strip()
+            ]
+            for part in place_parts:
+                escaped_place = (
+                    part.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+                )
+                place_pattern = f"%{escaped_place}%"
+                clauses.append(
+                    "(LOWER(COALESCE(m.place_city, '')) LIKE ? ESCAPE '\\' "
+                    "OR LOWER(COALESCE(m.place_region, '')) LIKE ? ESCAPE '\\' "
+                    "OR LOWER(COALESCE(m.place_country, '')) LIKE ? ESCAPE '\\')"
+                )
+                params.extend([place_pattern, place_pattern, place_pattern])
         for tag in sorted({t.strip().lower() for t in (tags or ()) if t.strip()}):
             clauses.append("m.proton_tags_json LIKE ?")
             params.append(f'%"{tag}"%')

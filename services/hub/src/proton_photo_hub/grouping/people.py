@@ -41,14 +41,21 @@ class PeopleService:
         clusters = self._people_repo.list_unnamed_clusters(include_ignored=include_ignored)
         result: list[dict[str, object]] = []
         for cluster in clusters:
-            detections = self._people_repo.list_detections_for_cluster(cluster.id)
+            detections = self._people_repo.list_detections_for_cluster(
+                cluster.id, unassigned_only=not include_ignored
+            )
+            if include_ignored:
+                detections = [det for det in detections if det.person_id is None]
             sample_ids = [det.id for det in detections[:sample_limit]]
+            active_ids = {det.id for det in detections}
+            representative = cluster.representative_detection_id
+            if representative not in active_ids:
+                representative = sample_ids[0] if sample_ids else None
             result.append(
                 {
                     "id": cluster.id,
                     "detection_count": cluster.detection_count,
-                    "representative_detection_id": cluster.representative_detection_id
-                    or (sample_ids[0] if sample_ids else None),
+                    "representative_detection_id": representative,
                     "sample_detection_ids": sample_ids,
                     "ignored": cluster.ignored,
                 }
@@ -78,11 +85,31 @@ class PeopleService:
             return existing
         return self._people_repo.create_person(name)
 
+    def _curatable_cluster_detection_ids(self, cluster_id: int) -> list[int]:
+        """Detections a cluster-wide name/merge may move.
+
+        For unnamed clusters only faces still awaiting a Person are moved, so faces that
+        were cherry-picked, reassigned, or auto-matched elsewhere are never overwritten.
+        """
+        cluster = self._people_repo.get_cluster(cluster_id)
+        if cluster is None or cluster.person_id is None:
+            return [
+                det.id
+                for det in self._people_repo.list_detections_for_cluster(
+                    cluster_id, unassigned_only=True
+                )
+            ]
+        return [
+            det.id
+            for det in self._people_repo.list_detections_for_cluster(cluster_id)
+            if det.person_id == cluster.person_id and not det.ignored
+        ]
+
     def name_cluster(self, cluster_id: int, name: str) -> PersonRecord:
-        detections = self._people_repo.list_detections_for_cluster(cluster_id)
+        detection_ids = self._curatable_cluster_detection_ids(cluster_id)
         person = self._get_or_create_person(name)
         self._people_repo.assign_detections_to_person_batch(
-            [det.id for det in detections],
+            detection_ids,
             person.id,
             manual_lock=True,
             cluster_id=cluster_id,
@@ -101,9 +128,9 @@ class PeopleService:
         person = self._people_repo.get_person(target_person_id)
         if person is None:
             raise ValueError(f"Person not found: {target_person_id}")
-        detections = self._people_repo.list_detections_for_cluster(cluster_id)
+        detection_ids = self._curatable_cluster_detection_ids(cluster_id)
         self._people_repo.assign_detections_to_person_batch(
-            [det.id for det in detections],
+            detection_ids,
             target_person_id,
             manual_lock=True,
             cluster_id=cluster_id,
@@ -174,7 +201,7 @@ class PeopleService:
         if cluster is None:
             raise ValueError(f"Cluster not found: {cluster_id}")
         rows, total = self._people_repo.list_cluster_faces(
-            cluster_id, limit=limit, offset=offset
+            cluster_id, person_id=cluster.person_id, limit=limit, offset=offset
         )
         faces: list[dict[str, object]] = []
         for row in rows:
@@ -235,7 +262,7 @@ class PeopleService:
                 previous_people.add(det.person_id)
 
         self._people_repo.assign_detections_to_person_batch(
-            unique_ids, target.id, manual_lock=True
+            unique_ids, target.id, manual_lock=True, clear_cluster=True
         )
         for touched_person_id in sorted(previous_people | {target.id}):
             self._clustering.recompute_person_centroid(touched_person_id)
@@ -289,11 +316,12 @@ class PeopleService:
             raise ValueError(f"Person not found: {target_person_id}")
         previous_person_id = det.person_id
         self._people_repo.assign_detection_to_person(
-            detection_id, target_person_id, manual_lock=True
+            detection_id, target_person_id, manual_lock=True, clear_cluster=True
         )
         if previous_person_id is not None and previous_person_id != target_person_id:
             self._clustering.recompute_person_centroid(previous_person_id)
         self._clustering.recompute_person_centroid(target_person_id)
+        self._people_repo.retire_empty_unnamed_clusters()
         self._clustering.retroactive_match_unassigned(target_person_id=target_person_id)
         updated = self._people_repo.get_person(target_person_id)
         assert updated is not None

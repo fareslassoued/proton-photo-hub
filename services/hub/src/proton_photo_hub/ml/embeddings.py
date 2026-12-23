@@ -311,17 +311,66 @@ class EmbeddingGemma2Embedder:
             for row in pooled
         ]
 
+    def _encode_single_image(self, model: object, rgb: Image.Image) -> np.ndarray:
+        with self._inference_context():
+            vec = model.encode(  # type: ignore[attr-defined]
+                {"image": rgb},
+                normalize_embeddings=True,
+                convert_to_numpy=True,
+            )
+        return l2_normalize(np.asarray(vec, dtype=np.float32).reshape(-1)[: self.dim])
+
+    def _encode_image_batch(self, model: object, images: list[Image.Image]) -> list[np.ndarray]:
+        """Encode decoded images as one padded batch of independent samples.
+
+        SentenceTransformer ``encode`` keeps each ``{"image": ...}`` input as its own
+        sample; calling the raw processor with a flat image list would instead pack every
+        image into a single multimodal sample.
+        """
+        if not hasattr(model, "encode"):
+            return self._embed_decoded_images(model, images)
+        with self._inference_context():
+            matrix = model.encode(  # type: ignore[attr-defined]
+                [{"image": img} for img in images],
+                batch_size=len(images),
+                normalize_embeddings=True,
+                convert_to_numpy=True,
+            )
+        array = np.asarray(matrix, dtype=np.float32)
+        if array.ndim == 1:
+            array = array.reshape(1, -1)
+        if array.shape[0] != len(images):
+            raise RuntimeError(
+                f"Batch embedding returned {array.shape[0]} rows for {len(images)} images"
+            )
+        return [l2_normalize(row[: self.dim]) for row in array]
+
+    @staticmethod
+    def _release_cuda_cache() -> None:
+        try:
+            import torch
+        except ImportError:  # pragma: no cover - optional ML dependency
+            return
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+
     def embed_images(self, image_paths: list[Path]) -> list[np.ndarray]:
         if not image_paths:
             return []
         model = self._load()
+        # Decode errors (corrupt/unreadable files) propagate so the indexer can isolate
+        # the bad item without re-encoding its neighbours twice.
+        workers = min(4, len(image_paths))
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            images = list(pool.map(self._decode_image, image_paths))
         try:
-            workers = min(4, len(image_paths))
-            with ThreadPoolExecutor(max_workers=workers) as pool:
-                images = list(pool.map(self._decode_image, image_paths))
-            return self._embed_decoded_images(model, images)
-        except (OSError, ValueError, RuntimeError):
-            return [self.embed_image(image_path) for image_path in image_paths]
+            return self._encode_image_batch(model, images)
+        except (ValueError, RuntimeError) as exc:
+            logger.warning("Batch image embedding failed (%s); falling back per item.", exc)
+            self._release_cuda_cache()
+            if not hasattr(model, "encode"):
+                return [self.embed_image(image_path) for image_path in image_paths]
+            return [self._encode_single_image(model, img) for img in images]
 
     def _load(self) -> object:
         if self._model is not None:
@@ -343,10 +392,13 @@ class EmbeddingGemma2Embedder:
             if resolved == "cpu":
                 model_kwargs["dtype"] = torch.float32
                 self._autocast_dtype = None
+            elif torch.cuda.is_bf16_supported():
+                self._autocast_dtype = torch.bfloat16
             else:
-                self._autocast_dtype = (
-                    torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16
-                )
+                # Pre-Ampere GPUs: keep fp32 master weights (not the checkpoint's bf16)
+                # and let fp16 autocast handle the fast paths.
+                model_kwargs["dtype"] = torch.float32
+                self._autocast_dtype = torch.float16
 
             model = SentenceTransformer(
                 self.model_id,
@@ -363,13 +415,7 @@ class EmbeddingGemma2Embedder:
         model = self._load()
         with Image.open(image_path) as img:
             rgb = img.convert("RGB")
-        with self._inference_context():
-            vec = model.encode(  # type: ignore[attr-defined]
-                {"image": rgb},
-                normalize_embeddings=True,
-                convert_to_numpy=True,
-            )
-        return l2_normalize(np.asarray(vec, dtype=np.float32).reshape(-1)[: self.dim])
+        return self._encode_single_image(model, rgb)
 
     def embed_query(self, text: str) -> np.ndarray:
         model = self._load()

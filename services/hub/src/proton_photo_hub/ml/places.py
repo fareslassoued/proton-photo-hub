@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import math
+import threading
 from dataclasses import dataclass
 
 import reverse_geocode
@@ -88,23 +89,29 @@ class OfflinePlaceResolver:
         self._event_gap_hours = event_gap_hours
         self._event_min_items = event_min_items
         self._cache: dict[tuple[float, float], PlaceResult | None] = {}
+        # Shared by the sync scheduler thread and HTTP backfill workers; also guards
+        # reverse_geocode's lazily-built, non-thread-safe KDTree singleton.
+        self._lock = threading.RLock()
 
     def _ensure_cached(self, coordinates: list[tuple[float, float]]) -> None:
-        uncached = [coord for coord in dict.fromkeys(coordinates) if coord not in self._cache]
-        if not uncached:
-            return
-        try:
-            raw_results = reverse_geocode.search(uncached)
-        except (OSError, ValueError, RuntimeError) as exc:  # defensive against dataset errors
-            logger.warning("Offline reverse geocoding failed (%s); marking unresolved.", exc)
-            raw_results = []
-        if raw_results is None:
-            raw_results = []
-        elif not isinstance(raw_results, list):
-            raw_results = list(raw_results)
-        for index, coord in enumerate(uncached):
-            raw = raw_results[index] if index < len(raw_results) else None
-            self._cache[coord] = _parse_place_result(raw)
+        with self._lock:
+            uncached = [
+                coord for coord in dict.fromkeys(coordinates) if coord not in self._cache
+            ]
+            if not uncached:
+                return
+            try:
+                raw_results = reverse_geocode.search(uncached)
+            except (OSError, ValueError, RuntimeError) as exc:  # defensive dataset errors
+                logger.warning("Offline reverse geocoding failed (%s); marking unresolved.", exc)
+                raw_results = []
+            if raw_results is None:
+                raw_results = []
+            elif not isinstance(raw_results, list):
+                raw_results = list(raw_results)
+            for index, coord in enumerate(uncached):
+                raw = raw_results[index] if index < len(raw_results) else None
+                self._cache[coord] = _parse_place_result(raw)
 
     def resolve_coordinates(
         self, latitude: float | None, longitude: float | None
@@ -112,21 +119,36 @@ class OfflinePlaceResolver:
         coord = _normalize_coordinate(latitude, longitude)
         if coord is None:
             return None
-        if coord not in self._cache:
+        with self._lock:
             self._ensure_cached([coord])
-        return self._cache.get(coord)
+            return self._cache.get(coord)
 
     def resolve_many(
         self, coordinates: list[tuple[float | None, float | None]]
     ) -> list[PlaceResult | None]:
         keys = [_normalize_coordinate(lat, lon) for lat, lon in coordinates]
-        self._ensure_cached([key for key in keys if key is not None])
-        return [self._cache.get(key) if key is not None else None for key in keys]
+        with self._lock:
+            self._ensure_cached([key for key in keys if key is not None])
+            return [self._cache.get(key) if key is not None else None for key in keys]
 
-    def resolve_pending_places(self, *, limit: int = 2000) -> dict[str, object]:
-        """Resolve active geotagged rows pending Places and refresh Events when enriched."""
+    def resolve_pending_places(
+        self, *, limit: int = 2000, refresh_events: bool = True
+    ) -> dict[str, object]:
+        """Resolve active geotagged rows pending Places and refresh Events when enriched.
+
+        Pass ``refresh_events=False`` when the caller refreshes Events itself right after.
+        """
         if self._db is None or self._media_repo is None:
             raise RuntimeError("OfflinePlaceResolver requires a Database for backfill")
+        with self._lock:
+            return self._resolve_pending_places_locked(
+                limit=limit, refresh_events=refresh_events
+            )
+
+    def _resolve_pending_places_locked(
+        self, *, limit: int, refresh_events: bool
+    ) -> dict[str, object]:
+        assert self._db is not None and self._media_repo is not None
         pending = self._media_repo.list_pending_places(limit=limit)
         resolved = self.resolve_many([(item.latitude, item.longitude) for item in pending])
         updates: list[tuple[int, str | None, str | None, str | None]] = []
@@ -140,7 +162,7 @@ class OfflinePlaceResolver:
             updates.append((item.id, city, region, country))
         self._media_repo.bulk_update_places(updates)
         events_refreshed = False
-        if updated > 0:
+        if updated > 0 and refresh_events:
             event_service = self._event_service
             if event_service is None:
                 event_service = EventService(

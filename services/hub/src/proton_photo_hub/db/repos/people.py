@@ -481,7 +481,7 @@ class PeopleRepository:
                 (int(ignored), utc_now(), cluster_id),
             )
             conn.execute(
-                "UPDATE face_detections SET ignored = ? WHERE cluster_id = ?",
+                "UPDATE face_detections SET ignored = ? WHERE cluster_id = ? AND person_id IS NULL",
                 (int(ignored), cluster_id),
             )
 
@@ -583,10 +583,19 @@ class PeopleRepository:
             ).fetchall()
             return [_row_to_detection(row) for row in rows]
 
-    def list_detections_for_cluster(self, cluster_id: int) -> list[FaceDetectionRecord]:
+    def list_detections_for_cluster(
+        self, cluster_id: int, *, unassigned_only: bool = False
+    ) -> list[FaceDetectionRecord]:
+        """List a cluster's detections.
+
+        ``unassigned_only`` restricts to faces still awaiting a Person (``person_id IS NULL``)
+        and not ignored -- the faces an unnamed cluster actually shows and curates. Faces
+        assigned elsewhere may keep a stale ``cluster_id`` and must not be swept along.
+        """
+        clause = "AND person_id IS NULL AND ignored = 0" if unassigned_only else ""
         with self._db.read() as conn:
             rows = conn.execute(
-                "SELECT * FROM face_detections WHERE cluster_id = ? ORDER BY id ASC",
+                f"SELECT * FROM face_detections WHERE cluster_id = ? {clause} ORDER BY id ASC",
                 (cluster_id,),
             ).fetchall()
             return [_row_to_detection(row) for row in rows]
@@ -629,9 +638,14 @@ class PeopleRepository:
         *,
         manual_lock: bool = False,
         cluster_id: int | None = None,
+        clear_cluster: bool = False,
     ) -> None:
         self.assign_detections_to_person_batch(
-            [detection_id], person_id, manual_lock=manual_lock, cluster_id=cluster_id
+            [detection_id],
+            person_id,
+            manual_lock=manual_lock,
+            cluster_id=cluster_id,
+            clear_cluster=clear_cluster,
         )
 
     def assign_detections_to_person_batch(
@@ -641,11 +655,20 @@ class PeopleRepository:
         *,
         manual_lock: bool = False,
         cluster_id: int | None = None,
+        clear_cluster: bool = False,
     ) -> None:
+        """Assign detections to a Person.
+
+        ``cluster_id`` re-parents them onto a cluster; ``clear_cluster`` detaches them from
+        their source cluster (manual cherry-picks/reassignments) so later cluster-wide
+        curation cannot overwrite them.
+        """
         if not detection_ids:
             return
+        if cluster_id is not None and clear_cluster:
+            raise ValueError("cluster_id and clear_cluster are mutually exclusive")
         with self._db.transaction() as conn:
-            if cluster_id is not None:
+            if cluster_id is not None or clear_cluster:
                 conn.executemany(
                     """
                     UPDATE face_detections
@@ -682,7 +705,7 @@ class PeopleRepository:
             conn.executemany(
                 f"""
                 UPDATE face_detections
-                SET person_id = ?, manual_lock = ?, ignored = 0
+                SET person_id = ?, manual_lock = ?, ignored = 0, cluster_id = NULL
                 {where_clause}
                 """,
                 [(person_id, lock_flag, det_id) for det_id, person_id in assignments],
@@ -751,22 +774,39 @@ class PeopleRepository:
             )
 
     def list_cluster_faces(
-        self, cluster_id: int, *, limit: int = 120, offset: int = 0
+        self,
+        cluster_id: int,
+        *,
+        person_id: int | None = None,
+        limit: int = 120,
+        offset: int = 0,
     ) -> tuple[list[dict[str, object]], int]:
+        """List a cluster's visible faces (never ignored ones).
+
+        Unnamed clusters (``person_id=None``) only show faces still awaiting a Person;
+        named clusters only show faces still assigned to that cluster's Person.
+        """
+        if person_id is None:
+            owner_clause = "AND fd.person_id IS NULL"
+            base_params: tuple[object, ...] = (cluster_id,)
+        else:
+            owner_clause = "AND fd.person_id = ?"
+            base_params = (cluster_id, person_id)
+        where = f"fd.cluster_id = ? {owner_clause} AND fd.ignored = 0 AND m.deleted_at IS NULL"
         with self._db.read() as conn:
             total = int(
                 conn.execute(
-                    """
+                    f"""
                     SELECT COUNT(*)
                     FROM face_detections fd
                     JOIN media_items m ON m.id = fd.media_id
-                    WHERE fd.cluster_id = ? AND m.deleted_at IS NULL
+                    WHERE {where}
                     """,
-                    (cluster_id,),
+                    base_params,
                 ).fetchone()[0]
             )
             rows = conn.execute(
-                """
+                f"""
                 SELECT fd.id AS id, fd.media_id AS media_id, m.uid AS media_uid,
                        m.filename AS filename, m.captured_at AS captured_at,
                        fd.bbox_x AS bbox_x, fd.bbox_y AS bbox_y,
@@ -774,11 +814,11 @@ class PeopleRepository:
                        fd.confidence AS confidence, fd.crop_path AS crop_path
                 FROM face_detections fd
                 JOIN media_items m ON m.id = fd.media_id
-                WHERE fd.cluster_id = ? AND m.deleted_at IS NULL
+                WHERE {where}
                 ORDER BY fd.id ASC
                 LIMIT ? OFFSET ?
                 """,
-                (cluster_id, limit, offset),
+                (*base_params, limit, offset),
             ).fetchall()
         faces: list[dict[str, object]] = [
             {

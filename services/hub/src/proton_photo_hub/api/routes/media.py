@@ -109,18 +109,21 @@ def list_media_years(
 @router.get("/media/memories", dependencies=[Depends(require_hub_access)])
 def list_media_memories(
     request: Request,
-    month: int = Query(..., ge=1, le=12),
-    day: int = Query(..., ge=1, le=31),
+    month: int | None = Query(default=None, ge=1, le=12),
+    day: int | None = Query(default=None, ge=1, le=31),
     window_days: int = Query(default=0, ge=0, le=3),
     limit: int = Query(default=24, ge=1, le=100),
 ) -> dict[str, object]:
     ctx = get_hub_context(request)
+    today = datetime.now(UTC)
+    month = month if month is not None else today.month
+    day = day if day is not None else today.day
     items, years = ctx.media_repo.list_memories(
         month=month,
         day=day,
         window_days=window_days,
         limit=limit,
-        exclude_year=datetime.now(UTC).year,
+        exclude_year=today.year,
     )
     return {
         "month": month,

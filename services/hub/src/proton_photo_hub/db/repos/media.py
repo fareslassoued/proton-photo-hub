@@ -491,16 +491,23 @@ class MediaRepository:
         limit: int = 24,
         exclude_year: int | None = None,
     ) -> tuple[list[MediaItemRecord], list[int]]:
-        try:
-            anchor = date(2000, month, day)
-        except ValueError:
+        # Expand the window against both a leap and a non-leap year so that e.g.
+        # Mar 1 ± 1 day covers Feb 28 in non-leap years as well as Feb 29.
+        anchors: list[date] = []
+        for anchor_year in (2000, 2001):
+            try:
+                anchors.append(date(anchor_year, month, day))
+            except ValueError:
+                continue
+        if not anchors:
             return [], []
         pairs: list[tuple[int, int]] = []
-        for offset in range(-max(0, window_days), max(0, window_days) + 1):
-            candidate = anchor + timedelta(days=offset)
-            pair = (candidate.month, candidate.day)
-            if pair not in pairs:
-                pairs.append(pair)
+        for anchor in anchors:
+            for offset in range(-max(0, window_days), max(0, window_days) + 1):
+                candidate = anchor + timedelta(days=offset)
+                pair = (candidate.month, candidate.day)
+                if pair not in pairs:
+                    pairs.append(pair)
         clauses = ["deleted_at IS NULL"]
         params: list[object] = []
         if exclude_year is not None:

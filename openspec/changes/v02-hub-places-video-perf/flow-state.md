@@ -19,7 +19,14 @@
 - Root doc updates (`README.md`, `NOTICE`, `.env.example`, `CHANGELOG.md`) are deferred to Wave 2 after both parallel tracks merge.
 
 ## Handoff
-- Phase 2 implemented on `t3/hub-places-video-perf`; ready for Phase 3 review.
-- Verified: `uv sync --directory services/hub --python 3.12` (synced `reverse-geocode>=1.6`), `uv run --directory services/hub ruff check src tests` (all checks passed), `uv run --directory services/hub pytest` (91 passed, zero warnings), `openspec validate v02-hub-places-video-perf --strict --no-interactive` (valid).
+- Phase 2 implemented on `t3/hub-places-video-perf`; merged onto `feat/v0.2-daily-driver`.
+- Phase 3 review remediation complete (Spec Compliance + Standards findings):
+  - `GET /api/v1/media/memories` defaults omitted `month`/`day` to today (UTC); `list_memories` unions leap/non-leap anchors for `window_days`.
+  - Place search matches every comma-separated component across city/region/country (supports `place="City, Country"`).
+  - Cluster curation integrity: `assign_detections` / retroactive batch assignment detach `cluster_id`, `list_cluster_faces` filters visible active faces, cluster-wide name/merge/ignore never overwrite assigned or ignored faces, and stale representatives fall back to an active face.
+  - Batched `embed_images()` uses SentenceTransformer `encode([{"image": img}, ...], batch_size=N)` for padded per-image batches with CUDA autocast; fallback isolates corrupt items; GPU parity verified (`min_cos=0.99914`, `mean_cos=0.99986` on cached EmbeddingGemma 2).
+  - `OfflinePlaceResolver` serialized with `RLock`; `run_sync_pipeline` avoids duplicate Event refresh; stray test call removed.
+- Verified: `uv run --directory services/hub ruff check src tests` (all checks passed), `uv run --directory services/hub pytest` (92 passed), `openspec validate v02-hub-places-video-perf --strict --no-interactive` (valid).
 - Proton connector built locally (gitignored) for `test_launcher.py`; no connector files committed.
 - `index_model_version` unchanged; DDL executed statement-by-statement inside `Database.transaction()`; `/media/years` and `/media/memories` registered before `/media/{uid}`.
+- Wave 2 root docs (`README.md`, `NOTICE`, `.env.example`, `compose.yaml`, `CHANGELOG.md`) updated.
