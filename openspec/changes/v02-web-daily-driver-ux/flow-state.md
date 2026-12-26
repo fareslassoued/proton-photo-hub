@@ -3,8 +3,9 @@
 - change: v02-web-daily-driver-ux
 - mode: deep
 - lens: grill-with-docs
-- phase: ship
-- gate: none
+- phase: archive
+- gate: awaiting-archive-approval
+- pr: https://github.com/fareslassoued/proton-photo-hub/pull/7
 - owner: opencode-go/deepseek-v4.1-flash
 - variant: high
 - base_branch: feat/v0.2-daily-driver
