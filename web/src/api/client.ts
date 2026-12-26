@@ -460,6 +460,19 @@ export function getOriginalDownloadUrl(originalUrl: string): string {
   return `${path}?${params.toString()}${hash}`;
 }
 
+export function getCompatibleVideoUrl(originalUrl: string): string {
+  if (!originalUrl) return originalUrl;
+  const hashIndex = originalUrl.indexOf("#");
+  const hash = hashIndex >= 0 ? originalUrl.slice(hashIndex) : "";
+  const withoutHash = hashIndex >= 0 ? originalUrl.slice(0, hashIndex) : originalUrl;
+  const queryIndex = withoutHash.indexOf("?");
+  const path = queryIndex >= 0 ? withoutHash.slice(0, queryIndex) : withoutHash;
+  const query = queryIndex >= 0 ? withoutHash.slice(queryIndex + 1) : "";
+  const params = new URLSearchParams(query);
+  params.set("transcode", "h264");
+  return `${path}?${params.toString()}${hash}`;
+}
+
 export function listMediaYears(mediaType?: string): Promise<{ years: YearCount[] }> {
   const qs = new URLSearchParams();
   if (mediaType) qs.set("media_type", mediaType);

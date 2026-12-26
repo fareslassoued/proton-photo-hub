@@ -239,3 +239,65 @@ def test_original_cache_streams_incrementally_and_cleans_up_early_close(tmp_path
     assert sync_repo.get_cache_entry(item.id) is None
     assert list(cache_dir.glob(".tmp-*")) == []
     db.close()
+
+
+def test_ensure_local_file_caches_within_limit_and_marks_oversized_as_temp(
+    tmp_path: Path,
+) -> None:
+    db = Database(tmp_path / "hub.sqlite")
+    db.migrate()
+    media_repo = MediaRepository(db)
+    sync_repo = SyncAndCacheRepository(db)
+
+    small_item = media_repo.upsert(
+        uid="small-vid",
+        media_type="video",
+        filename="small.mp4",
+        mime_type="video/mp4",
+        size_bytes=400,
+        captured_at="2024-01-01T00:00:00+00:00",
+    )
+    big_item = media_repo.upsert(
+        uid="big-vid",
+        media_type="video",
+        filename="big.mp4",
+        mime_type="video/mp4",
+        size_bytes=1200,
+        captured_at="2024-01-02T00:00:00+00:00",
+    )
+
+    source = _CountingSource(
+        {
+            "small-vid": b"s" * 400,
+            "big-vid": b"b" * 1200,
+        }
+    )
+    cache = OriginalCacheService(
+        db=db,
+        source=source,
+        cache_dir=tmp_path / "cache" / "originals",
+        max_bytes=1000,
+    )
+
+    # First miss downloads once, commits to cache, and returns is_temp=False.
+    small_path, small_is_temp = cache.ensure_local_file("small-vid")
+    assert small_is_temp is False
+    assert small_path.read_bytes() == b"s" * 400
+    assert source.fetch_counts["small-vid"] == 1
+    assert sync_repo.get_cache_entry(small_item.id) is not None
+
+    # Subsequent call hits cache without re-fetching from source.
+    hit_path, hit_is_temp = cache.ensure_local_file("small-vid")
+    assert hit_is_temp is False
+    assert hit_path == small_path
+    assert source.fetch_counts["small-vid"] == 1
+
+    # Oversized file returns a temp file without entering cache; caller unlinks it.
+    big_path, big_is_temp = cache.ensure_local_file("big-vid")
+    assert big_is_temp is True
+    assert big_path.read_bytes() == b"b" * 1200
+    assert sync_repo.get_cache_entry(big_item.id) is None
+    assert sync_repo.total_cache_bytes() == 400
+    big_path.unlink()
+    assert not big_path.exists()
+    db.close()

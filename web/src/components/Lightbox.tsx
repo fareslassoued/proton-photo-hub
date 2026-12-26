@@ -38,6 +38,19 @@ function buildDownloadUrl(originalUrl: string): string {
   return `${originalUrl}${separator}download=1`;
 }
 
+function buildCompatibleVideoUrl(originalUrl: string): string {
+  try {
+    if (typeof api.getCompatibleVideoUrl === "function") {
+      const url = api.getCompatibleVideoUrl(originalUrl);
+      if (typeof url === "string" && url) return url;
+    }
+  } catch {
+    // Fall back to local query serialization.
+  }
+  const separator = originalUrl.includes("?") ? "&" : "?";
+  return `${originalUrl}${separator}transcode=h264`;
+}
+
 export function Lightbox({
   mediaUid,
   items,
@@ -54,10 +67,11 @@ export function Lightbox({
     "loading"
   );
   const [retryNonce, setRetryNonce] = useState(0);
+  const [videoTranscodeFallback, setVideoTranscodeFallback] = useState(false);
   const [activeFaceId, setActiveFaceId] = useState<number | null>(null);
   const [tagName, setTagName] = useState("");
   const [selectedPersonId, setSelectedPersonId] = useState<string>("");
-  const [facesVisible, setFacesVisible] = useState(true);
+  const [facesVisible, setFacesVisible] = useState(false);
   const [similarOpen, setSimilarOpen] = useState(false);
   const [similarItems, setSimilarItems] = useState<api.SimilarMediaItem[]>([]);
   const [similarLoading, setSimilarLoading] = useState(false);
@@ -94,11 +108,12 @@ export function Lightbox({
     setDetail(null);
     setOriginalState("loading");
     setRetryNonce(0);
+    setVideoTranscodeFallback(false);
     setActiveFaceId(null);
     setTagName("");
     setSelectedPersonId("");
     setCopiedOcr(false);
-    setFacesVisible(true);
+    setFacesVisible(false);
     setSimilarOpen(false);
     setSimilarItems([]);
     setSimilarLoading(false);
@@ -218,15 +233,21 @@ export function Lightbox({
 
   function handleRetry() {
     setOriginalState("loading");
+    setVideoTranscodeFallback(false);
     setRetryNonce((prev) => prev + 1);
   }
 
   const sizeLabel = formatBytes(detail?.size_bytes);
   const sizeSuffix = sizeLabel ? ` (${sizeLabel})` : "";
-  const originalSrc = detail
+  const mediaBaseUrl = detail
+    ? detail.media_type === "video" && videoTranscodeFallback
+      ? buildCompatibleVideoUrl(detail.original_url)
+      : detail.original_url
+    : "";
+  const originalSrc = mediaBaseUrl
     ? retryNonce === 0
-      ? detail.original_url
-      : `${detail.original_url}${detail.original_url.includes("?") ? "&" : "?"}_r=${retryNonce}`
+      ? mediaBaseUrl
+      : `${mediaBaseUrl}${mediaBaseUrl.includes("?") ? "&" : "?"}_r=${retryNonce}`
     : "";
 
   async function handleSaveTag() {
@@ -350,7 +371,12 @@ export function Lightbox({
               <button
                 type="button"
                 className="secondary"
-                onClick={() => setFacesVisible((prev) => !prev)}
+                onClick={() =>
+                  setFacesVisible((prev) => {
+                    if (prev) setActiveFaceId(null);
+                    return !prev;
+                  })
+                }
               >
                 {facesVisible ? "Hide faces" : "Show faces"}
               </button>
@@ -420,23 +446,37 @@ export function Lightbox({
               <div className="lightbox-status" role="status">
                 <span className="spinner" aria-hidden="true" />
                 <span>
-                  {detail.original_cached
-                    ? `Loading cached video${sizeSuffix}...`
-                    : `Streaming & decrypting video from Proton Drive${sizeSuffix}...`}
+                  {videoTranscodeFallback
+                    ? "Transcoding video for browser playback..."
+                    : detail.original_cached
+                      ? `Loading cached video${sizeSuffix}...`
+                      : `Streaming & decrypting video from Proton Drive${sizeSuffix}...`}
                 </span>
               </div>
             ) : originalState === "buffering" ? (
               <div className="lightbox-status" role="status">
                 <span className="spinner" aria-hidden="true" />
-                <span>Buffering video from Proton Drive...</span>
+                <span>
+                  {videoTranscodeFallback
+                    ? "Buffering transcoded video..."
+                    : "Buffering video from Proton Drive..."}
+                </span>
               </div>
             ) : originalState === "ready" ? (
               <div className="lightbox-status lightbox-status-ok" role="status">
-                <span>{`Video ready${sizeSuffix}`}</span>
+                <span>
+                  {videoTranscodeFallback
+                    ? "Video ready · H.264 compatible stream"
+                    : `Video ready${sizeSuffix}`}
+                </span>
               </div>
             ) : (
               <div className="lightbox-status lightbox-status-error" role="alert">
-                <span>Could not stream video from Proton Drive.</span>
+                <span>
+                  {videoTranscodeFallback
+                    ? "Could not play video in this browser — try Download."
+                    : "Could not stream video from Proton Drive."}
+                </span>
                 <button type="button" className="secondary" onClick={handleRetry}>
                   Retry
                 </button>
@@ -453,15 +493,27 @@ export function Lightbox({
             >
               {detail.media_type === "video" ? (
                 <video
-                  key={retryNonce}
+                  key={`${retryNonce}-${videoTranscodeFallback ? "h264" : "orig"}`}
                   src={originalSrc}
                   poster={detail.thumbnail_url}
                   controls
+                  playsInline
                   onLoadStart={() => setOriginalState("loading")}
                   onWaiting={() => setOriginalState("buffering")}
                   onCanPlay={() => setOriginalState("ready")}
                   onLoadedData={() => setOriginalState("ready")}
-                  onError={() => setOriginalState("error")}
+                  onError={(event) => {
+                    const errCode = event.currentTarget.error?.code;
+                    if (
+                      !videoTranscodeFallback &&
+                      (errCode === undefined || errCode === 3 || errCode === 4)
+                    ) {
+                      setVideoTranscodeFallback(true);
+                      setOriginalState("loading");
+                      return;
+                    }
+                    setOriginalState("error");
+                  }}
                 />
               ) : (
                 <>

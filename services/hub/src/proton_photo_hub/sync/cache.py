@@ -142,8 +142,17 @@ class OriginalCacheService:
         self._media_repo = MediaRepository(db)
         self._cache_repo = SyncAndCacheRepository(db)
         self._lock = threading.RLock()
+        self._uid_locks: dict[str, threading.Lock] = {}
         self._seq = 0
         self.cache_dir.mkdir(parents=True, exist_ok=True)
+
+    def _get_uid_lock(self, uid: str) -> threading.Lock:
+        with self._lock:
+            lock = self._uid_locks.get(uid)
+            if lock is None:
+                lock = threading.Lock()
+                self._uid_locks[uid] = lock
+            return lock
 
     def _monotonic_timestamp(self) -> str:
         # Microsecond precision plus sequence guarantees deterministic LRU ordering.
@@ -227,6 +236,62 @@ class OriginalCacheService:
             media_id=item.id,
             uid=uid,
         )
+
+    def ensure_local_file(self, uid: str) -> tuple[Path, bool]:
+        """Return ``(local_path, is_temp)`` for seekable tools such as ``ffmpeg``."""
+        item = self._media_repo.get_by_uid(uid)
+        if item is None or item.deleted_at is not None:
+            raise FileNotFoundError(f"Active media item not found: {uid}")
+
+        cached_path = self.get_cached_file_path(uid)
+        if cached_path is not None:
+            return cached_path, False
+
+        with self._get_uid_lock(uid):
+            cached_path = self.get_cached_file_path(uid)
+            if cached_path is not None:
+                return cached_path, False
+
+            src = self._source.open_original(uid)
+            tmp_path: Path | None = None
+            tmp_fh: BinaryIO | None = None
+            written = 0
+            try:
+                fd, tmp_name = tempfile.mkstemp(
+                    dir=self.cache_dir, prefix=".transcode-src-"
+                )
+                tmp_path = Path(tmp_name)
+                tmp_fh = os.fdopen(fd, "wb")
+                while True:
+                    chunk = src.read(64 * 1024)
+                    if not chunk:
+                        break
+                    tmp_fh.write(chunk)
+                    written += len(chunk)
+                tmp_fh.close()
+                tmp_fh = None
+            except BaseException:
+                if tmp_fh is not None:
+                    try:
+                        tmp_fh.close()
+                    finally:
+                        tmp_fh = None
+                if tmp_path is not None:
+                    tmp_path.unlink(missing_ok=True)
+                raise
+            finally:
+                src.close()
+
+            assert tmp_path is not None
+            if written <= self.max_bytes:
+                self._commit_temp_file(
+                    media_id=item.id,
+                    uid=uid,
+                    tmp_path=tmp_path,
+                    size_bytes=written,
+                )
+                return self.cache_dir / safe_uid_relpath(uid), False
+            return tmp_path, True
 
     def _evict_until_fits(self, incoming_bytes: int) -> None:
         total = self._cache_repo.total_cache_bytes()

@@ -95,6 +95,9 @@ export function TimelinePage() {
   const [total, setTotal] = useState(0);
   const [parsed, setParsed] = useState<api.ParsedQuery | null>(null);
   const [activeUid, setActiveUid] = useState<string | null>(null);
+  const [activeLightboxSource, setActiveLightboxSource] = useState<"results" | "memories">(
+    "results"
+  );
   const [loading, setLoading] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -571,7 +574,10 @@ export function TimelinePage() {
         type="button"
         className="media-card"
         aria-label={item.filename}
-        onClick={() => setActiveUid(item.uid)}
+        onClick={() => {
+          setActiveLightboxSource("results");
+          setActiveUid(item.uid);
+        }}
       >
         <img src={item.thumbnail_url} alt={item.filename} loading="lazy" />
         {item.media_type === "video" && <span className="badge-video">VIDEO</span>}
@@ -852,7 +858,10 @@ export function TimelinePage() {
                 key={item.uid}
                 type="button"
                 className="memory-card"
-                onClick={() => setActiveUid(item.uid)}
+                onClick={() => {
+                  setActiveLightboxSource("memories");
+                  setActiveUid(item.uid);
+                }}
               >
                 <img src={item.thumbnail_url} alt={item.filename} loading="lazy" />
                 <span className="memory-year">{item.captured_at.slice(0, 4)}</span>
@@ -965,7 +974,7 @@ export function TimelinePage() {
       {activeUid && (
         <Lightbox
           mediaUid={activeUid}
-          items={results}
+          items={activeLightboxSource === "memories" ? (memories?.items ?? []) : results}
           onNavigate={(uid) => setActiveUid(uid)}
           people={people}
           onClose={() => setActiveUid(null)}

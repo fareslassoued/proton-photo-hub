@@ -75,7 +75,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-describe("getOriginalDownloadUrl helper", () => {
+describe("getOriginalDownloadUrl and getCompatibleVideoUrl helpers", () => {
   it("appends download=1 safely with or without an existing query string", async () => {
     const actualClient = await vi.importActual<typeof import("../api/client")>(
       "../api/client"
@@ -89,25 +89,34 @@ describe("getOriginalDownloadUrl helper", () => {
     expect(
       actualClient.getOriginalDownloadUrl("/api/v1/media/m-1/original?download=0#frag")
     ).toBe("/api/v1/media/m-1/original?download=1#frag");
+    expect(actualClient.getCompatibleVideoUrl("/api/v1/media/m-1/original")).toBe(
+      "/api/v1/media/m-1/original?transcode=h264"
+    );
+    expect(
+      actualClient.getCompatibleVideoUrl("/api/v1/media/m-1/original?foo=bar#frag")
+    ).toBe("/api/v1/media/m-1/original?foo=bar&transcode=h264#frag");
   });
 });
 
 describe("Timeline daily-driver discovery", () => {
-  it("renders the On This Day memories strip on the unfiltered Timeline and opens items in the Lightbox", async () => {
+  it("renders the On This Day memories strip on the unfiltered Timeline and navigates across memories in the Lightbox", async () => {
     const memoryItem = makeItem(201, "harbor.jpg", {
       captured_at: "2023-08-14T10:00:00+00:00",
+    });
+    const secondMemoryItem = makeItem(202, "lanterns.jpg", {
+      captured_at: "2022-08-14T20:00:00+00:00",
     });
     vi.mocked(api.listMemories).mockResolvedValue({
       month: 8,
       day: 14,
-      items: [memoryItem],
-      years: [2023],
+      items: [memoryItem, secondMemoryItem],
+      years: [2023, 2022],
     });
-    vi.mocked(api.getMediaDetail).mockResolvedValue({
-      ...memoryItem,
+    vi.mocked(api.getMediaDetail).mockImplementation(async (uid) => ({
+      ...(uid === "m-202" ? secondMemoryItem : memoryItem),
       faces: [],
-      place_label: "Lakeside, Fjordland",
-    });
+      place_label: uid === "m-202" ? "Old Town, Fjordland" : "Lakeside, Fjordland",
+    }));
 
     render(<TimelinePage />);
 
@@ -130,8 +139,16 @@ describe("Timeline daily-driver discovery", () => {
 
     const dialog = await screen.findByRole("dialog");
     expect(await within(dialog).findByText("Place: Lakeside, Fjordland")).toBeInTheDocument();
+    expect(within(dialog).getByText("1 / 2")).toBeInTheDocument();
     await waitFor(() => {
       expect(api.getMediaDetail).toHaveBeenCalledWith("m-201");
+    });
+
+    fireEvent.click(within(dialog).getByRole("button", { name: /Next →/i }));
+    expect(within(dialog).getByText("2 / 2")).toBeInTheDocument();
+    expect(await within(dialog).findByText("Place: Old Town, Fjordland")).toBeInTheDocument();
+    await waitFor(() => {
+      expect(api.getMediaDetail).toHaveBeenCalledWith("m-202");
     });
   });
 
@@ -564,8 +581,7 @@ describe("Lightbox daily-driver polish", () => {
     expect(downloadLink).toHaveAttribute("download", "forest.jpg");
     expect(within(dialog).getByText("Place: Lakeside, Fjordland")).toBeInTheDocument();
 
-    expect(within(dialog).getByRole("button", { name: /^Tag face$/i })).toBeInTheDocument();
-    fireEvent.click(within(dialog).getByRole("button", { name: /^Hide faces$/i }));
+    // Face overlays default hidden until the user clicks Show faces.
     expect(
       within(dialog).queryByRole("button", { name: /^Tag face$/i })
     ).not.toBeInTheDocument();
@@ -573,6 +589,10 @@ describe("Lightbox daily-driver polish", () => {
     expect(
       await within(dialog).findByRole("button", { name: /^Tag face$/i })
     ).toBeInTheDocument();
+    fireEvent.click(within(dialog).getByRole("button", { name: /^Hide faces$/i }));
+    expect(
+      within(dialog).queryByRole("button", { name: /^Tag face$/i })
+    ).not.toBeInTheDocument();
 
     fireEvent.click(within(dialog).getByRole("button", { name: /Find similar/i }));
     expect(await within(dialog).findByText("91%")).toBeInTheDocument();
@@ -633,6 +653,11 @@ describe("Lightbox daily-driver polish", () => {
     expect(await within(dialog).findByText("clip.mp4")).toBeInTheDocument();
     expect(dialog.querySelector(".lightbox-stage video")).not.toBeNull();
     expect(dialog.querySelectorAll(".face-box")).toHaveLength(0);
+    // Video face chips default hidden until the user clicks Show faces.
+    expect(
+      within(dialog).queryByRole("button", { name: /Tag face/i })
+    ).not.toBeInTheDocument();
+    fireEvent.click(within(dialog).getByRole("button", { name: /^Show faces$/i }));
     expect(
       within(dialog).getByRole("button", { name: /Tag face Jordan/i })
     ).toBeInTheDocument();
@@ -646,9 +671,50 @@ describe("Lightbox daily-driver polish", () => {
     expect(
       within(dialog).queryByRole("button", { name: /Tag face/i })
     ).not.toBeInTheDocument();
+    expect(within(dialog).queryByPlaceholderText(/Person name/i)).not.toBeInTheDocument();
     expect(
       within(dialog).getByRole("button", { name: /^Show faces$/i })
     ).toBeInTheDocument();
+  });
+
+  it("falls back automatically to H.264 transcoding when video playback errors", async () => {
+    vi.mocked(api.getCompatibleVideoUrl).mockImplementation((url) => `${url}?transcode=h264`);
+    vi.mocked(api.getMediaDetail).mockResolvedValue({
+      ...makeItem(3, "pixel-hevc.mp4", { media_type: "video" }),
+      faces: [],
+    });
+
+    render(
+      <Lightbox
+        mediaUid="m-3"
+        items={[{ uid: "m-3" }]}
+        people={[]}
+        onClose={vi.fn()}
+      />
+    );
+
+    const dialog = await screen.findByRole("dialog");
+    expect(await within(dialog).findByText("pixel-hevc.mp4")).toBeInTheDocument();
+    const originalVideo = dialog.querySelector(".lightbox-stage video") as HTMLVideoElement;
+    expect(originalVideo).toHaveAttribute("src", "/api/v1/media/m-3/original");
+
+    fireEvent.error(originalVideo);
+    expect(
+      await within(dialog).findByText("Transcoding video for browser playback...")
+    ).toBeInTheDocument();
+    const fallbackVideo = dialog.querySelector(".lightbox-stage video") as HTMLVideoElement;
+    expect(fallbackVideo).toHaveAttribute("src", "/api/v1/media/m-3/original?transcode=h264");
+
+    fireEvent.canPlay(fallbackVideo);
+    expect(
+      await within(dialog).findByText("Video ready · H.264 compatible stream")
+    ).toBeInTheDocument();
+
+    fireEvent.error(fallbackVideo);
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent(
+      "Could not play video in this browser — try Download."
+    );
+    expect(within(dialog).getByRole("button", { name: /^Retry$/i })).toBeInTheDocument();
   });
 
   it("ignores stale Find similar responses after mediaUid changes", async () => {

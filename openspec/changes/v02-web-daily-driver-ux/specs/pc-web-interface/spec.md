@@ -19,7 +19,7 @@ The PC web interface SHALL provide a thumbnail timeline grid (sticky month/year 
 
 #### Scenario: On This Day Memories strip opens items in Lightbox
 - **WHEN** `/api/v1/media/memories` returns prior-year items on the unfiltered Timeline
-- **THEN** the Timeline displays a Memories strip labeled with capture years and clicking any item opens it in the Lightbox
+- **THEN** the Timeline displays a Memories strip labeled with capture years and clicking any item opens it in the Lightbox with Prev/Next/Arrow/Swipe navigation across the Memories strip
 
 #### Scenario: Auto infinite scroll appends pages with Load more fallback
 - **WHEN** `results.length < total` and the scroll sentinel intersects the viewport (or the user clicks Load more)
@@ -39,7 +39,7 @@ The PC web interface SHALL provide a thumbnail timeline grid (sticky month/year 
 
 #### Scenario: Lightbox provides Download, face toggle, Place badge, video faces, and Find similar
 - **WHEN** the user opens a photo or video in the Lightbox
-- **THEN** the Lightbox exposes a Download link using `?download=1`, displays `place_label` when present, lets the user toggle face overlays on/off (rendering clickable chips for video face detections), prefetches adjacent items, and loads visually similar thumbnails via Find similar
+- **THEN** the Lightbox exposes a Download link using `?download=1`, displays `place_label` when present, keeps face overlays/chips hidden by default with a Show/Hide toggle (rendering clickable chips for video face detections when shown), prefetches adjacent items, falls back to `?transcode=h264` if browser video playback fails on unsupported codecs, and loads visually similar thumbnails via Find similar
 
 #### Scenario: Lightbox allows tagging an unclustered face directly
 - **WHEN** the user views a photo in the lightbox and clicks an unnamed or unclustered detected face overlay to tag it as "Uncle Bob"

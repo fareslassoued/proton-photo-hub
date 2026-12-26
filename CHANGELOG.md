@@ -31,9 +31,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     (`GET /api/v1/media/years`), guarded infinite scroll, "On This Day"
     Memories strip (`GET /api/v1/media/memories`), and clickable Place chips.
   - Lightbox: Next/Prev prefetch, **Download original**
-    (`?download=1` → `Content-Disposition: attachment`), face-box show/hide
-    toggle, Place badge, video face chips, and 1-click **Find similar**
-    (`GET /api/v1/media/{uid}/similar`).
+    (`?download=1` → `Content-Disposition: attachment`), face boxes hidden by
+    default with a Show/Hide toggle, On This Day Memories strip navigation,
+    Place badge, video face chips, automatic `?transcode=h264` fallback via
+    `ffmpeg` for unsupported browser video codecs (e.g., HEVC in Firefox), and
+    1-click **Find similar** (`GET /api/v1/media/{uid}/similar`).
   - People: cluster face inspector (`GET /api/v1/clusters/{id}/faces`) with
     cherry-pick **Split / Assign / Ignore** actions (`POST /api/v1/faces/assign`,
     `POST /api/v1/faces/ignore`) that detach curated faces, preserve manually
