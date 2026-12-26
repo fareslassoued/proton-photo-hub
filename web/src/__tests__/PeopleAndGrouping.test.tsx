@@ -536,6 +536,7 @@ describe("PeoplePage, CollectionsPage, and EventsPage", () => {
     // Tagging a photo past item #60 preserves all 70 loaded items and keeps Lightbox nav intact.
     fireEvent.click(screen.getByRole("button", { name: /photo-70\.jpg/i }));
     expect(await screen.findByText("70 / 70")).toBeInTheDocument();
+    fireEvent.click(await screen.findByRole("button", { name: /^Show faces$/i }));
     fireEvent.click(await screen.findByRole("button", { name: /Tag face Sarah/i }));
     fireEvent.click(screen.getByRole("button", { name: /Save tag/i }));
     await waitFor(() => {

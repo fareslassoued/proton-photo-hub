@@ -42,6 +42,8 @@ class HubSettings(BaseSettings):
     face_min_cluster_size: int = Field(default=3, ge=2)
     face_max_prototypes: int = Field(default=5, ge=1, le=20)
     index_video_thumbnails: bool = True
+    detect_video_faces: bool = True
+    index_batch_size: int = Field(default=8, ge=1, le=64)
 
     event_gap_hours: float = Field(default=12.0, gt=0.0)
     event_min_items: int = Field(default=3, ge=1)

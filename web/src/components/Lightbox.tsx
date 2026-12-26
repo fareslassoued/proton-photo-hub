@@ -25,6 +25,32 @@ function formatBytes(bytes: number | null | undefined): string | null {
   return `${Math.round(bytes)} B`;
 }
 
+function buildDownloadUrl(originalUrl: string): string {
+  try {
+    if (typeof api.getOriginalDownloadUrl === "function") {
+      const url = api.getOriginalDownloadUrl(originalUrl);
+      if (typeof url === "string" && url) return url;
+    }
+  } catch {
+    // Fall back to local query serialization.
+  }
+  const separator = originalUrl.includes("?") ? "&" : "?";
+  return `${originalUrl}${separator}download=1`;
+}
+
+function buildCompatibleVideoUrl(originalUrl: string): string {
+  try {
+    if (typeof api.getCompatibleVideoUrl === "function") {
+      const url = api.getCompatibleVideoUrl(originalUrl);
+      if (typeof url === "string" && url) return url;
+    }
+  } catch {
+    // Fall back to local query serialization.
+  }
+  const separator = originalUrl.includes("?") ? "&" : "?";
+  return `${originalUrl}${separator}transcode=h264`;
+}
+
 export function Lightbox({
   mediaUid,
   items,
@@ -41,10 +67,25 @@ export function Lightbox({
     "loading"
   );
   const [retryNonce, setRetryNonce] = useState(0);
+  const [videoTranscodeFallback, setVideoTranscodeFallback] = useState(false);
   const [activeFaceId, setActiveFaceId] = useState<number | null>(null);
   const [tagName, setTagName] = useState("");
   const [selectedPersonId, setSelectedPersonId] = useState<string>("");
+  const [facesVisible, setFacesVisible] = useState(false);
+  const [similarOpen, setSimilarOpen] = useState(false);
+  const [similarItems, setSimilarItems] = useState<api.SimilarMediaItem[]>([]);
+  const [similarLoading, setSimilarLoading] = useState(false);
+  const [similarError, setSimilarError] = useState<string | null>(null);
   const touchStartRef = useRef<{ x: number; y: number } | null>(null);
+  const prefetchCacheRef = useRef<Map<string, Promise<api.MediaDetail>>>(new Map());
+  const similarRequestIdRef = useRef(0);
+
+  useEffect(() => {
+    const cache = prefetchCacheRef.current;
+    return () => {
+      cache.clear();
+    };
+  }, []);
 
   const itemList = items ?? [];
   const currentIndex = itemList.findIndex((item) => item.uid === mediaUid);
@@ -62,16 +103,30 @@ export function Lightbox({
 
   useEffect(() => {
     let active = true;
+    similarRequestIdRef.current += 1;
     setError(null);
     setDetail(null);
     setOriginalState("loading");
     setRetryNonce(0);
+    setVideoTranscodeFallback(false);
     setActiveFaceId(null);
     setTagName("");
     setSelectedPersonId("");
     setCopiedOcr(false);
-    api
-      .getMediaDetail(mediaUid)
+    setFacesVisible(false);
+    setSimilarOpen(false);
+    setSimilarItems([]);
+    setSimilarLoading(false);
+    setSimilarError(null);
+    let request: Promise<api.MediaDetail>;
+    const cached = prefetchCacheRef.current.get(mediaUid);
+    if (cached) {
+      prefetchCacheRef.current.delete(mediaUid);
+      request = cached;
+    } else {
+      request = Promise.resolve().then(() => api.getMediaDetail(mediaUid));
+    }
+    request
       .then((data) => {
         if (active) setDetail(data);
       })
@@ -80,8 +135,55 @@ export function Lightbox({
       });
     return () => {
       active = false;
+      similarRequestIdRef.current += 1;
     };
   }, [mediaUid]);
+
+  useEffect(() => {
+    if (!detail || detail.uid !== mediaUid || !hasNavigation) return;
+    const neighborUids = [currentIndex - 1, currentIndex + 1]
+      .filter((index) => index >= 0 && index < itemList.length)
+      .map((index) => itemList[index]!.uid)
+      .filter((uid) => uid && uid !== mediaUid);
+    const keepSet = new Set(neighborUids);
+    for (const cachedUid of Array.from(prefetchCacheRef.current.keys())) {
+      if (!keepSet.has(cachedUid)) {
+        prefetchCacheRef.current.delete(cachedUid);
+      }
+    }
+    if (neighborUids.length === 0) return;
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      for (const uid of neighborUids) {
+        if (prefetchCacheRef.current.has(uid)) continue;
+        try {
+          const promise = Promise.resolve()
+            .then(() => api.getMediaDetail(uid))
+            .then((item) => {
+              if (!cancelled && item?.thumbnail_url && typeof Image !== "undefined") {
+                try {
+                  const preload = new Image();
+                  preload.src = item.thumbnail_url;
+                } catch {
+                  // Thumbnail preloading is best-effort only.
+                }
+              }
+              return item;
+            });
+          promise.catch(() => {
+            prefetchCacheRef.current.delete(uid);
+          });
+          prefetchCacheRef.current.set(uid, promise);
+        } catch {
+          // Prefetch failures never block navigation.
+        }
+      }
+    }, 250);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [detail, hasNavigation, currentIndex, itemList, mediaUid]);
 
   useEffect(() => {
     function isEditableTarget(target: EventTarget | null): boolean {
@@ -131,15 +233,21 @@ export function Lightbox({
 
   function handleRetry() {
     setOriginalState("loading");
+    setVideoTranscodeFallback(false);
     setRetryNonce((prev) => prev + 1);
   }
 
   const sizeLabel = formatBytes(detail?.size_bytes);
   const sizeSuffix = sizeLabel ? ` (${sizeLabel})` : "";
-  const originalSrc = detail
+  const mediaBaseUrl = detail
+    ? detail.media_type === "video" && videoTranscodeFallback
+      ? buildCompatibleVideoUrl(detail.original_url)
+      : detail.original_url
+    : "";
+  const originalSrc = mediaBaseUrl
     ? retryNonce === 0
-      ? detail.original_url
-      : `${detail.original_url}${detail.original_url.includes("?") ? "&" : "?"}_r=${retryNonce}`
+      ? mediaBaseUrl
+      : `${mediaBaseUrl}${mediaBaseUrl.includes("?") ? "&" : "?"}_r=${retryNonce}`
     : "";
 
   async function handleSaveTag() {
@@ -168,6 +276,30 @@ export function Lightbox({
       onTagged?.();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to tag face");
+    }
+  }
+
+  async function handleFindSimilar() {
+    if (!detail || similarLoading) return;
+    const requestId = ++similarRequestIdRef.current;
+    setSimilarOpen(true);
+    setSimilarError(null);
+    setSimilarLoading(true);
+    try {
+      if (typeof api.findSimilarMedia !== "function") {
+        throw new Error("Find similar is unavailable");
+      }
+      const res = await api.findSimilarMedia(detail.uid);
+      if (requestId !== similarRequestIdRef.current) return;
+      setSimilarItems(Array.isArray(res?.items) ? res.items : []);
+    } catch (err) {
+      if (requestId !== similarRequestIdRef.current) return;
+      setSimilarItems([]);
+      setSimilarError(err instanceof Error ? err.message : "Failed to load similar photos");
+    } finally {
+      if (requestId === similarRequestIdRef.current) {
+        setSimilarLoading(false);
+      }
     }
   }
 
@@ -234,9 +366,44 @@ export function Lightbox({
               </div>
             )}
           </div>
-          <button type="button" className="secondary" onClick={onClose}>
-            Close
-          </button>
+          <div className="row lightbox-actions">
+            {detail && detail.faces.length > 0 && (
+              <button
+                type="button"
+                className="secondary"
+                onClick={() =>
+                  setFacesVisible((prev) => {
+                    if (prev) setActiveFaceId(null);
+                    return !prev;
+                  })
+                }
+              >
+                {facesVisible ? "Hide faces" : "Show faces"}
+              </button>
+            )}
+            {detail && (
+              <button
+                type="button"
+                className="secondary"
+                disabled={similarLoading}
+                onClick={() => void handleFindSimilar()}
+              >
+                {similarLoading ? "Finding similar..." : "Find similar"}
+              </button>
+            )}
+            {detail && (
+              <a
+                className="button-link secondary"
+                href={buildDownloadUrl(detail.original_url)}
+                download={detail.filename}
+              >
+                Download
+              </a>
+            )}
+            <button type="button" className="secondary" onClick={onClose}>
+              Close
+            </button>
+          </div>
         </div>
 
         {error && <p className="error">{error}</p>}
@@ -279,23 +446,37 @@ export function Lightbox({
               <div className="lightbox-status" role="status">
                 <span className="spinner" aria-hidden="true" />
                 <span>
-                  {detail.original_cached
-                    ? `Loading cached video${sizeSuffix}...`
-                    : `Streaming & decrypting video from Proton Drive${sizeSuffix}...`}
+                  {videoTranscodeFallback
+                    ? "Transcoding video for browser playback..."
+                    : detail.original_cached
+                      ? `Loading cached video${sizeSuffix}...`
+                      : `Streaming & decrypting video from Proton Drive${sizeSuffix}...`}
                 </span>
               </div>
             ) : originalState === "buffering" ? (
               <div className="lightbox-status" role="status">
                 <span className="spinner" aria-hidden="true" />
-                <span>Buffering video from Proton Drive...</span>
+                <span>
+                  {videoTranscodeFallback
+                    ? "Buffering transcoded video..."
+                    : "Buffering video from Proton Drive..."}
+                </span>
               </div>
             ) : originalState === "ready" ? (
               <div className="lightbox-status lightbox-status-ok" role="status">
-                <span>{`Video ready${sizeSuffix}`}</span>
+                <span>
+                  {videoTranscodeFallback
+                    ? "Video ready · H.264 compatible stream"
+                    : `Video ready${sizeSuffix}`}
+                </span>
               </div>
             ) : (
               <div className="lightbox-status lightbox-status-error" role="alert">
-                <span>Could not stream video from Proton Drive.</span>
+                <span>
+                  {videoTranscodeFallback
+                    ? "Could not play video in this browser — try Download."
+                    : "Could not stream video from Proton Drive."}
+                </span>
                 <button type="button" className="secondary" onClick={handleRetry}>
                   Retry
                 </button>
@@ -312,15 +493,27 @@ export function Lightbox({
             >
               {detail.media_type === "video" ? (
                 <video
-                  key={retryNonce}
+                  key={`${retryNonce}-${videoTranscodeFallback ? "h264" : "orig"}`}
                   src={originalSrc}
                   poster={detail.thumbnail_url}
                   controls
+                  playsInline
                   onLoadStart={() => setOriginalState("loading")}
                   onWaiting={() => setOriginalState("buffering")}
                   onCanPlay={() => setOriginalState("ready")}
                   onLoadedData={() => setOriginalState("ready")}
-                  onError={() => setOriginalState("error")}
+                  onError={(event) => {
+                    const errCode = event.currentTarget.error?.code;
+                    if (
+                      !videoTranscodeFallback &&
+                      (errCode === undefined || errCode === 3 || errCode === 4)
+                    ) {
+                      setVideoTranscodeFallback(true);
+                      setOriginalState("loading");
+                      return;
+                    }
+                    setOriginalState("error");
+                  }}
                 />
               ) : (
                 <>
@@ -344,6 +537,7 @@ export function Lightbox({
                 </>
               )}
               {detail.media_type === "photo" &&
+                facesVisible &&
                 detail.faces.map((face) => (
                   <button
                     key={face.id}
@@ -366,6 +560,26 @@ export function Lightbox({
                   </button>
                 ))}
             </div>
+
+            {detail.media_type === "video" && detail.faces.length > 0 && facesVisible && (
+              <div className="row video-face-chips" role="group" aria-label="Detected faces">
+                {detail.faces.map((face) => (
+                  <button
+                    key={face.id}
+                    type="button"
+                    className="chip face-chip"
+                    aria-label={face.person_name ? `Tag face ${face.person_name}` : "Tag face"}
+                    onClick={() => {
+                      setActiveFaceId(face.id);
+                      setTagName(face.person_name ?? "");
+                      setSelectedPersonId("");
+                    }}
+                  >
+                    {face.person_name ?? "Unnamed face"}
+                  </button>
+                ))}
+              </div>
+            )}
 
             {activeFaceId !== null && (
               <div className="panel row">
@@ -427,6 +641,9 @@ export function Lightbox({
                 <span>Duration: {formatDuration(detail.duration_seconds)}</span>
               )}
               {detail.camera_model && <span>Camera: {detail.camera_model}</span>}
+              {detail.place_label && (
+                <span className="hint-chip place-badge">Place: {detail.place_label}</span>
+              )}
               <span>Faces: {detail.faces.length}</span>
               {(detail.proton_tags ?? []).map((tag) => (
                 <span key={tag} className="hint-chip">
@@ -434,6 +651,46 @@ export function Lightbox({
                 </span>
               ))}
             </div>
+
+            {similarOpen && (
+              <div className="panel similar-strip" role="region" aria-label="Similar media">
+                <div className="row" style={{ justifyContent: "space-between" }}>
+                  <strong>Find similar</strong>
+                  <button
+                    type="button"
+                    className="secondary"
+                    aria-label="Close similar results"
+                    onClick={() => setSimilarOpen(false)}
+                  >
+                    ×
+                  </button>
+                </div>
+                {similarLoading && (
+                  <div className="status-inline" role="status">
+                    Finding similar items...
+                  </div>
+                )}
+                {similarError && <p className="error">{similarError}</p>}
+                {!similarLoading && !similarError && similarItems.length === 0 && (
+                  <span className="muted">No similar items found.</span>
+                )}
+                {similarItems.length > 0 && (
+                  <div className="similar-strip-items">
+                    {similarItems.map((item) => (
+                      <button
+                        key={item.uid}
+                        type="button"
+                        className="similar-card"
+                        onClick={() => onNavigate?.(item.uid)}
+                      >
+                        <img src={item.thumbnail_url} alt={item.filename} loading="lazy" />
+                        <span className="similar-score">{Math.round(item.score * 100)}%</span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
 
             {detail.ocr_text && (
               <details className="panel" style={{ padding: "0.75rem 1rem" }}>

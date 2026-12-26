@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from datetime import date, timedelta
 
 from proton_photo_hub.db.connection import Database
-from proton_photo_hub.db.models import MediaItemRecord
+from proton_photo_hub.db.models import MediaItemRecord, format_place_label
 from proton_photo_hub.db.repos.common import utc_now
 
 
@@ -47,6 +48,11 @@ def _row_to_media(row: sqlite3.Row) -> MediaItemRecord:
         proton_tags=_parse_tags(row["proton_tags_json"]),
         ocr_text=row["ocr_text"],
         ocr_status=str(row["ocr_status"]),
+        place_city=row["place_city"],
+        place_region=row["place_region"],
+        place_country=row["place_country"],
+        place_resolved=bool(row["place_resolved"]),
+        video_faces_checked=bool(row["video_faces_checked"]),
     )
 
 
@@ -192,6 +198,7 @@ class MediaRepository:
         media_type: str | None = "photo",
         limit: int = 100,
         include_skipped_videos_with_thumbnails: bool = False,
+        include_video_face_backfill: bool = False,
     ) -> list[MediaItemRecord]:
         status_clause = (
             "(indexed_status = 'pending' "
@@ -202,9 +209,17 @@ class MediaRepository:
                 " OR (media_type = 'video' AND indexed_status = 'skipped' "
                 "AND thumbnail_path IS NOT NULL AND thumbnail_path != '')"
             )
+        if include_video_face_backfill:
+            status_clause += (
+                " OR (media_type = 'video' AND indexed_status = 'indexed' "
+                "AND indexed_model_version = ? AND video_faces_checked = 0 "
+                "AND thumbnail_path IS NOT NULL AND thumbnail_path != '')"
+            )
         status_clause += ")"
         clauses = ["deleted_at IS NULL", status_clause]
         params: list[object] = [model_version]
+        if include_video_face_backfill:
+            params.append(model_version)
         if media_type is not None:
             clauses.append("media_type = ?")
             params.append(media_type)
@@ -250,7 +265,21 @@ class MediaRepository:
                     """
                 ).fetchone()[0]
             )
+            videos_pending_face_scan = int(
+                conn.execute(
+                    """
+                    SELECT COUNT(*) FROM media_items
+                    WHERE deleted_at IS NULL
+                      AND media_type = 'video'
+                      AND indexed_status = 'indexed'
+                      AND video_faces_checked = 0
+                      AND thumbnail_path IS NOT NULL
+                      AND thumbnail_path != ''
+                    """
+                ).fetchone()[0]
+            )
         counts["videos_with_thumbnails_skipped"] = skipped_with_thumbs
+        counts["videos_pending_face_scan"] = videos_pending_face_scan
         return counts
 
     def list_tag_counts(self) -> list[dict[str, object]]:
@@ -297,6 +326,218 @@ class MediaRepository:
                 """,
                 (error, media_id),
             )
+
+    def mark_video_faces_checked(self, media_id: int, *, checked: bool = True) -> None:
+        with self._db.transaction() as conn:
+            conn.execute(
+                "UPDATE media_items SET video_faces_checked = ? WHERE id = ?",
+                (int(checked), media_id),
+            )
+
+    def list_pending_places(self, *, limit: int = 2000) -> list[MediaItemRecord]:
+        with self._db.read() as conn:
+            rows = conn.execute(
+                """
+                SELECT * FROM media_items
+                WHERE deleted_at IS NULL
+                  AND latitude IS NOT NULL
+                  AND longitude IS NOT NULL
+                  AND place_resolved = 0
+                ORDER BY captured_at DESC, uid ASC
+                LIMIT ?
+                """,
+                (limit,),
+            ).fetchall()
+            return [_row_to_media(row) for row in rows]
+
+    def bulk_update_places(
+        self,
+        updates: list[tuple[int, str | None, str | None, str | None]],
+    ) -> int:
+        if not updates:
+            return 0
+        with self._db.transaction() as conn:
+            cursor = conn.executemany(
+                """
+                UPDATE media_items
+                SET place_city = ?,
+                    place_region = ?,
+                    place_country = ?,
+                    place_resolved = 1
+                WHERE id = ?
+                """,
+                [(city, region, country, media_id) for media_id, city, region, country in updates],
+            )
+        return int(cursor.rowcount) if cursor.rowcount >= 0 else len(updates)
+
+    def _place_rows(self, conn: sqlite3.Connection) -> list[sqlite3.Row]:
+        return conn.execute(
+            """
+            SELECT place_city, place_region, place_country
+            FROM media_items
+            WHERE deleted_at IS NULL
+              AND place_resolved = 1
+              AND (
+                  (place_city IS NOT NULL AND place_city != '')
+                  OR (place_region IS NOT NULL AND place_region != '')
+                  OR (place_country IS NOT NULL AND place_country != '')
+              )
+            """
+        ).fetchall()
+
+    def get_place_status(self) -> dict[str, int]:
+        with self._db.read() as conn:
+            row = conn.execute(
+                """
+                SELECT
+                    COALESCE(SUM(CASE WHEN latitude IS NOT NULL AND longitude IS NOT NULL
+                        THEN 1 ELSE 0 END), 0) AS geotagged_total,
+                    COALESCE(SUM(CASE WHEN latitude IS NOT NULL AND longitude IS NOT NULL
+                        AND place_resolved = 1 THEN 1 ELSE 0 END), 0) AS resolved,
+                    COALESCE(SUM(CASE WHEN latitude IS NOT NULL AND longitude IS NOT NULL
+                        AND place_resolved = 0 THEN 1 ELSE 0 END), 0) AS pending
+                FROM media_items
+                WHERE deleted_at IS NULL
+                """
+            ).fetchone()
+            label_rows = self._place_rows(conn)
+        labels = {
+            label
+            for label_row in label_rows
+            if (
+                label := format_place_label(
+                    label_row["place_city"],
+                    label_row["place_region"],
+                    label_row["place_country"],
+                )
+            )
+        }
+        return {
+            "geotagged_total": int(row["geotagged_total"]),
+            "resolved": int(row["resolved"]),
+            "pending": int(row["pending"]),
+            "distinct_places": len(labels),
+        }
+
+    def list_place_counts(self) -> list[dict[str, object]]:
+        with self._db.read() as conn:
+            rows = self._place_rows(conn)
+        counts: dict[tuple[str, str | None, str | None], int] = {}
+        for row in rows:
+            city = (row["place_city"] or "").strip() or None
+            region = (row["place_region"] or "").strip() or None
+            country = (row["place_country"] or "").strip() or None
+            label = format_place_label(city, region, country)
+            if not label:
+                continue
+            key = (label, city, country)
+            counts[key] = counts.get(key, 0) + 1
+        ordered = sorted(
+            counts.items(),
+            key=lambda item: (-item[1], item[0][0], item[0][1] or "", item[0][2] or ""),
+        )
+        return [
+            {"label": label, "city": city, "country": country, "count": count}
+            for (label, city, country), count in ordered
+        ]
+
+    def list_known_place_names(self) -> list[str]:
+        with self._db.read() as conn:
+            rows = self._place_rows(conn)
+        names: set[str] = set()
+        for row in rows:
+            city = (row["place_city"] or "").strip() or None
+            region = (row["place_region"] or "").strip() or None
+            country = (row["place_country"] or "").strip() or None
+            for part in (city, region, country):
+                if part:
+                    names.add(part)
+            label = format_place_label(city, region, country)
+            if label:
+                names.add(label)
+        return sorted(names, key=lambda name: (name.lower(), name))
+
+    def list_years(self, *, media_type: str | None = None) -> list[dict[str, int]]:
+        clauses = ["deleted_at IS NULL", "captured_at IS NOT NULL"]
+        params: list[object] = []
+        if media_type is not None:
+            clauses.append("media_type = ?")
+            params.append(media_type)
+        with self._db.read() as conn:
+            rows = conn.execute(
+                f"""
+                SELECT CAST(strftime('%Y', captured_at) AS INTEGER) AS year,
+                       COUNT(*) AS count
+                FROM media_items
+                WHERE {' AND '.join(clauses)}
+                GROUP BY year
+                HAVING year IS NOT NULL
+                ORDER BY year DESC
+                """,
+                params,
+            ).fetchall()
+        return [{"year": int(row["year"]), "count": int(row["count"])} for row in rows]
+
+    def list_memories(
+        self,
+        *,
+        month: int,
+        day: int,
+        window_days: int = 0,
+        limit: int = 24,
+        exclude_year: int | None = None,
+    ) -> tuple[list[MediaItemRecord], list[int]]:
+        # Expand the window against both a leap and a non-leap year so that e.g.
+        # Mar 1 ± 1 day covers Feb 28 in non-leap years as well as Feb 29.
+        anchors: list[date] = []
+        for anchor_year in (2000, 2001):
+            try:
+                anchors.append(date(anchor_year, month, day))
+            except ValueError:
+                continue
+        if not anchors:
+            return [], []
+        pairs: list[tuple[int, int]] = []
+        for anchor in anchors:
+            for offset in range(-max(0, window_days), max(0, window_days) + 1):
+                candidate = anchor + timedelta(days=offset)
+                pair = (candidate.month, candidate.day)
+                if pair not in pairs:
+                    pairs.append(pair)
+        clauses = ["deleted_at IS NULL"]
+        params: list[object] = []
+        if exclude_year is not None:
+            clauses.append("CAST(strftime('%Y', captured_at) AS INTEGER) != ?")
+            params.append(exclude_year)
+        pair_clause = " OR ".join(
+            "(strftime('%m', captured_at) = ? AND strftime('%d', captured_at) = ?)"
+            for _ in pairs
+        )
+        clauses.append(f"({pair_clause})")
+        for pair_month, pair_day in pairs:
+            params.extend([f"{pair_month:02d}", f"{pair_day:02d}"])
+        where = " AND ".join(clauses)
+        with self._db.read() as conn:
+            item_rows = conn.execute(
+                f"""
+                SELECT * FROM media_items
+                WHERE {where}
+                ORDER BY captured_at DESC, uid ASC
+                LIMIT ?
+                """,
+                [*params, limit],
+            ).fetchall()
+            year_rows = conn.execute(
+                f"""
+                SELECT DISTINCT CAST(strftime('%Y', captured_at) AS INTEGER) AS year
+                FROM media_items
+                WHERE {where}
+                ORDER BY year DESC
+                """,
+                params,
+            ).fetchall()
+        years = [int(row["year"]) for row in year_rows if row["year"] is not None]
+        return [_row_to_media(row) for row in item_rows], years
 
     def list_pending_ocr(self, *, limit: int = 50) -> list[MediaItemRecord]:
         with self._db.read() as conn:

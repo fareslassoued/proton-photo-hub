@@ -7,6 +7,44 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added — v0.2 Daily-Driver (Places, Video Faces, UX & Indexing Speed)
+
+- **Offline GPS → Places:** 100% local reverse geocoding via `reverse-geocode`
+  (GeoNames KDTree, zero network calls, invalid/null-island coordinates marked
+  resolved with empty place fields). Adds migration v6 place columns/indexes,
+  `GET /api/v1/places/status`, loopback-only `POST /api/v1/places/backfill`,
+  `GET /api/v1/search/places`, `place:` / `place="City, Country"` and
+  natural-language place search, Place badges/chips in the UI, and dominant
+  Place prefixes on auto-generated Event titles (custom titles preserved).
+- **Video thumbnail face detection:** optional local InsightFace pass on cached
+  video preview thumbnails (`HUB_DETECT_VIDEO_FACES=true`, zero extra Proton
+  downloads) with no re-embedding of already-indexed videos and no
+  `index_model_version` bump; exposes `video_faces_checked` backfill state and
+  `counts.videos_pending_face_scan` in `GET /api/v1/index/status`.
+- **Faster local indexing:** batched multimodal GPU embeddings
+  (`HUB_INDEX_BATCH_SIZE=8`, CUDA `bf16`/`fp16` autocast, threaded image decode,
+  corrupt-item isolation and per-item fallback) with unchanged embedding
+  parity, plus composite SQLite indexes and immutable
+  `Cache-Control: private, max-age=604800` headers on thumbnails and face crops.
+- **Daily-driver discovery & UX:**
+  - Timeline: sticky month headers in chronological mode, Year quick-jump rail
+    (`GET /api/v1/media/years`), guarded infinite scroll, "On This Day"
+    Memories strip (`GET /api/v1/media/memories`), and clickable Place chips.
+  - Lightbox: Next/Prev prefetch, **Download original**
+    (`?download=1` → `Content-Disposition: attachment`), face boxes hidden by
+    default with a Show/Hide toggle, On This Day Memories strip navigation,
+    Place badge, video face chips, automatic `?transcode=h264` fallback via
+    `ffmpeg` for unsupported browser video codecs (e.g., HEVC in Firefox), and
+    1-click **Find similar** (`GET /api/v1/media/{uid}/similar`).
+  - People: cluster face inspector (`GET /api/v1/clusters/{id}/faces`) with
+    cherry-pick **Split / Assign / Ignore** actions (`POST /api/v1/faces/assign`,
+    `POST /api/v1/faces/ignore`) that detach curated faces, preserve manually
+    locked overrides, recompute prototypes, and retire emptied clusters.
+  - Settings: Places backfill status/control and pending video-face scan
+    counters/controls.
+- **Docs & packaging:** updated `.env.example`, `compose.yaml`, README, and
+  `NOTICE` (offline GeoNames CC-BY attribution).
+
 ## [0.1.0] - 2026-12-21
 
 Initial open-source release of Proton Photo Hub: a local-first, private AI hub

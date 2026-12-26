@@ -9,6 +9,8 @@ from proton_photo_hub.api.auth import require_hub_access, require_hub_media_acce
 from proton_photo_hub.api.context import HubContext, get_hub_context
 from proton_photo_hub.api.schemas import (
     AddPersonAliasRequest,
+    AssignFacesRequest,
+    IgnoreFacesRequest,
     MergeClusterIntoPersonRequest,
     MergePeopleRequest,
     NameClusterRequest,
@@ -18,6 +20,8 @@ from proton_photo_hub.api.schemas import (
 from proton_photo_hub.db.models import PersonRecord
 
 router = APIRouter(tags=["people"])
+
+_IMMUTABLE_PRIVATE_CACHE = "private, max-age=604800"
 
 
 def _serialize_person(
@@ -150,6 +154,49 @@ def split_faces(payload: SplitFacesRequest, request: Request) -> dict[str, objec
     }
 
 
+@router.get("/clusters/{cluster_id}/faces", dependencies=[Depends(require_hub_access)])
+def list_cluster_faces(
+    cluster_id: int,
+    request: Request,
+    limit: int = Query(default=120, ge=1, le=500),
+    offset: int = Query(default=0, ge=0),
+) -> dict[str, object]:
+    ctx = get_hub_context(request)
+    try:
+        return ctx.people_service.list_cluster_faces(
+            cluster_id, limit=limit, offset=offset
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+
+
+@router.post("/faces/assign", dependencies=[Depends(require_hub_access)])
+def assign_faces(payload: AssignFacesRequest, request: Request) -> dict[str, object]:
+    ctx = get_hub_context(request)
+    try:
+        person = ctx.people_service.assign_detections(
+            payload.detection_ids,
+            person_id=payload.person_id,
+            person_name=payload.person_name,
+        )
+    except ValueError as exc:
+        message = str(exc)
+        if "not found" in message.lower():
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=message) from exc
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=message) from exc
+    return _serialize_person_with_count(ctx, person)
+
+
+@router.post("/faces/ignore", dependencies=[Depends(require_hub_access)])
+def ignore_faces(payload: IgnoreFacesRequest, request: Request) -> dict[str, object]:
+    ctx = get_hub_context(request)
+    try:
+        ignored_count = ctx.people_service.ignore_detections(payload.detection_ids)
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    return {"ignored_count": ignored_count}
+
+
 @router.post("/faces/{detection_id}/tag", dependencies=[Depends(require_hub_access)])
 def tag_face(
     detection_id: int, payload: TagFaceRequest, request: Request
@@ -171,4 +218,8 @@ def get_face_crop(detection_id: int, request: Request) -> FileResponse:
     crop_path = get_hub_context(request).people_service.get_or_create_crop(detection_id)
     if crop_path is None or not crop_path.exists():
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Face crop not found")
-    return FileResponse(crop_path, media_type="image/webp")
+    return FileResponse(
+        crop_path,
+        media_type="image/webp",
+        headers={"Cache-Control": _IMMUTABLE_PRIVATE_CACHE},
+    )

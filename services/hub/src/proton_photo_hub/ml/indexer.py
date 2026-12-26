@@ -88,6 +88,8 @@ class VisualIndexer:
         ocr_enabled: bool = True,
         ocr_min_embed_chars: int = 12,
         index_video_thumbnails: bool = True,
+        detect_video_faces: bool = True,
+        index_batch_size: int = 8,
     ) -> None:
         self._db = db
         self._embedder = embedder
@@ -97,6 +99,8 @@ class VisualIndexer:
         self.ocr_enabled = ocr_enabled
         self.ocr_min_embed_chars = ocr_min_embed_chars
         self.index_video_thumbnails = index_video_thumbnails
+        self.detect_video_faces = detect_video_faces
+        self.index_batch_size = max(1, index_batch_size)
         self.face_crops_dir = face_crops_dir
         self.model_version = model_version
         self._media_repo = MediaRepository(db)
@@ -109,106 +113,191 @@ class VisualIndexer:
         with self._index_lock:
             return self._index_pending_batch_unlocked(limit=limit)
 
+    def _process_faces(
+        self,
+        item: object,
+        thumb_path: Path,
+        detected_faces: list[object],
+        touched_people: set[int],
+    ) -> None:
+        # Preserve manual_lock and ignored detections across model-version re-indexing.
+        preserved = [
+            det
+            for det in self._people_repo.list_detections_for_media(item.id)  # type: ignore[attr-defined]
+            if det.manual_lock or det.ignored
+        ]
+        self._people_repo.delete_unlocked_detections_for_media(item.id)  # type: ignore[attr-defined]
+        used_preserved_ids: set[int] = set()
+        for face in detected_faces:
+            matched = _match_preserved_detection(
+                face.bbox,  # type: ignore[attr-defined]
+                face.embedding,  # type: ignore[attr-defined]
+                preserved,
+                used_preserved_ids,
+            )
+            if matched is not None:
+                used_preserved_ids.add(matched.id)
+                crop_path = self.face_crops_dir / f"{matched.id}.webp"
+                generate_face_crop(thumb_path, face.bbox, crop_path)  # type: ignore[attr-defined]
+                self._people_repo.update_detection_features(
+                    matched.id,
+                    bbox=face.bbox,  # type: ignore[attr-defined]
+                    confidence=face.confidence,  # type: ignore[attr-defined]
+                    embedding=face.embedding,  # type: ignore[attr-defined]
+                    crop_path=str(crop_path),
+                )
+                self._vec_repo.upsert_face_embedding(matched.id, face.embedding)  # type: ignore[attr-defined]
+                if matched.person_id is not None:
+                    touched_people.add(matched.person_id)
+                continue
+
+            det = self._people_repo.add_detection(
+                media_id=item.id,  # type: ignore[attr-defined]
+                bbox=face.bbox,  # type: ignore[attr-defined]
+                confidence=face.confidence,  # type: ignore[attr-defined]
+                embedding=face.embedding,  # type: ignore[attr-defined]
+            )
+            self._vec_repo.upsert_face_embedding(det.id, face.embedding)  # type: ignore[attr-defined]
+            crop_path = self.face_crops_dir / f"{det.id}.webp"
+            generate_face_crop(thumb_path, face.bbox, crop_path)  # type: ignore[attr-defined]
+            self._people_repo.set_detection_crop_path(det.id, str(crop_path))
+            self._clustering.assign_or_queue(det.id)
+
+    def _embed_chunk(
+        self, chunk: list[tuple[object, Path]]
+    ) -> tuple[list[np.ndarray | None], list[str | None]]:
+        vectors: list[np.ndarray | None] = [None] * len(chunk)
+        errors: list[str | None] = [None] * len(chunk)
+        if hasattr(self._embedder, "embed_images"):
+            try:
+                batch_vectors = self._embedder.embed_images([path for _, path in chunk])  # type: ignore[attr-defined]
+                if len(batch_vectors) != len(chunk):
+                    raise RuntimeError("Batch embedder returned wrong number of vectors")
+                vectors = [np.asarray(vec, dtype=np.float32) for vec in batch_vectors]
+                return vectors, errors
+            except (OSError, ValueError, RuntimeError):
+                pass
+        for index, (_, thumb_path) in enumerate(chunk):
+            try:
+                vectors[index] = np.asarray(
+                    self._embedder.embed_image(thumb_path), dtype=np.float32
+                )
+            except (OSError, ValueError, RuntimeError) as exc:
+                errors[index] = str(exc)
+        return vectors, errors
+
     def _index_pending_batch_unlocked(self, *, limit: int = 100) -> IndexBatchResult:
         pending = self._media_repo.list_pending_index(
             model_version=self.model_version,
             media_type=None,
             limit=limit,
             include_skipped_videos_with_thumbnails=self.index_video_thumbnails,
+            include_video_face_backfill=self.detect_video_faces,
         )
         indexed = 0
         skipped = 0
         failed = 0
         touched_people: set[int] = set()
 
-        for item in pending:
+        def _is_video_face_only(item: object) -> bool:
+            return (
+                item.media_type == "video"  # type: ignore[attr-defined]
+                and item.indexed_status == "indexed"  # type: ignore[attr-defined]
+                and item.indexed_model_version == self.model_version  # type: ignore[attr-defined]
+                and not item.video_faces_checked  # type: ignore[attr-defined]
+                and bool(item.thumbnail_path)  # type: ignore[attr-defined]
+            )
+
+        video_face_only = [item for item in pending if _is_video_face_only(item)]
+        to_embed = [item for item in pending if not _is_video_face_only(item)]
+
+        for item in video_face_only:
+            thumb_path = Path(item.thumbnail_path or "")
+            if not item.thumbnail_path or not thumb_path.exists():
+                self._media_repo.mark_failed(
+                    item.id, error=f"Thumbnail not found: {thumb_path}"
+                )
+                failed += 1
+                continue
+            try:
+                detected_faces = self._face_analyzer.detect_faces(thumb_path)
+                self._process_faces(item, thumb_path, detected_faces, touched_people)
+            except (OSError, ValueError, RuntimeError) as exc:
+                self._media_repo.mark_failed(item.id, error=str(exc))
+                failed += 1
+                continue
+            self._media_repo.mark_video_faces_checked(item.id, checked=True)
+
+        candidates: list[tuple[object, Path]] = []
+        for item in to_embed:
             if item.media_type == "video":
                 if not self.index_video_thumbnails or not item.thumbnail_path:
                     self._media_repo.mark_skipped(item.id, model_version=self.model_version)
                     skipped += 1
                     continue
-                video_thumb_path = Path(item.thumbnail_path)
-                if not video_thumb_path.exists():
+                thumb_path = Path(item.thumbnail_path)
+                if not thumb_path.exists():
                     self._media_repo.mark_failed(
-                        item.id, error=f"Thumbnail not found: {video_thumb_path}"
+                        item.id, error=f"Thumbnail not found: {thumb_path}"
                     )
                     failed += 1
                     continue
-                try:
-                    semantic_vec = self._embedder.embed_image(video_thumb_path)
-                except (OSError, ValueError, RuntimeError) as exc:
-                    self._media_repo.mark_failed(item.id, error=str(exc))
-                    failed += 1
-                    continue
-                self._vec_repo.upsert_media_embedding(item.id, semantic_vec)
-                self._media_repo.mark_indexed(item.id, model_version=self.model_version)
-                indexed += 1
+                candidates.append((item, thumb_path))
                 continue
 
             if not item.thumbnail_path:
                 self._media_repo.mark_failed(item.id, error="Missing thumbnail path")
                 failed += 1
                 continue
-
             thumb_path = Path(item.thumbnail_path)
             if not thumb_path.exists():
                 self._media_repo.mark_failed(item.id, error=f"Thumbnail not found: {thumb_path}")
                 failed += 1
                 continue
+            candidates.append((item, thumb_path))
 
-            try:
-                semantic_vec = self._embedder.embed_image(thumb_path)
-                detected_faces = self._face_analyzer.detect_faces(thumb_path)
-            except (OSError, ValueError, RuntimeError) as exc:
-                self._media_repo.mark_failed(item.id, error=str(exc))
-                failed += 1
-                continue
-
-            self._vec_repo.upsert_media_embedding(item.id, semantic_vec)
-
-            # Preserve manual_lock and ignored detections across model-version re-indexing.
-            preserved = [
-                det
-                for det in self._people_repo.list_detections_for_media(item.id)
-                if det.manual_lock or det.ignored
-            ]
-            self._people_repo.delete_unlocked_detections_for_media(item.id)
-            used_preserved_ids: set[int] = set()
-
-            for face in detected_faces:
-                matched = _match_preserved_detection(
-                    face.bbox, face.embedding, preserved, used_preserved_ids
-                )
-                if matched is not None:
-                    used_preserved_ids.add(matched.id)
-                    crop_path = self.face_crops_dir / f"{matched.id}.webp"
-                    generate_face_crop(thumb_path, face.bbox, crop_path)
-                    self._people_repo.update_detection_features(
-                        matched.id,
-                        bbox=face.bbox,
-                        confidence=face.confidence,
-                        embedding=face.embedding,
-                        crop_path=str(crop_path),
+        for start in range(0, len(candidates), self.index_batch_size):
+            chunk = candidates[start : start + self.index_batch_size]
+            vectors, errors = self._embed_chunk(chunk)
+            for (item, thumb_path), vector, embed_error in zip(
+                chunk, vectors, errors, strict=True
+            ):
+                if vector is None:
+                    self._media_repo.mark_failed(
+                        item.id, error=embed_error or "Semantic embedding failed"
                     )
-                    self._vec_repo.upsert_face_embedding(matched.id, face.embedding)
-                    if matched.person_id is not None:
-                        touched_people.add(matched.person_id)
+                    failed += 1
                     continue
 
-                det = self._people_repo.add_detection(
-                    media_id=item.id,
-                    bbox=face.bbox,
-                    confidence=face.confidence,
-                    embedding=face.embedding,
+                should_scan_faces = item.media_type == "photo" or (
+                    item.media_type == "video" and self.detect_video_faces
                 )
-                self._vec_repo.upsert_face_embedding(det.id, face.embedding)
-                crop_path = self.face_crops_dir / f"{det.id}.webp"
-                generate_face_crop(thumb_path, face.bbox, crop_path)
-                self._people_repo.set_detection_crop_path(det.id, str(crop_path))
-                self._clustering.assign_new_detection(det.id)
+                detected_faces: list[object] = []
+                face_error: str | None = None
+                if should_scan_faces:
+                    try:
+                        detected_faces = list(self._face_analyzer.detect_faces(thumb_path))
+                    except (OSError, ValueError, RuntimeError) as exc:
+                        face_error = str(exc)
+                if face_error is not None:
+                    self._media_repo.mark_failed(item.id, error=face_error)
+                    failed += 1
+                    continue
 
-            self._media_repo.mark_indexed(item.id, model_version=self.model_version)
-            indexed += 1
+                self._vec_repo.upsert_media_embedding(item.id, vector)
+                if should_scan_faces:
+                    try:
+                        self._process_faces(item, thumb_path, detected_faces, touched_people)
+                    except (OSError, ValueError, RuntimeError) as exc:
+                        self._media_repo.mark_failed(item.id, error=str(exc))
+                        failed += 1
+                        continue
+                self._media_repo.mark_indexed(item.id, model_version=self.model_version)
+                if item.media_type == "video":
+                    self._media_repo.mark_video_faces_checked(
+                        item.id, checked=self.detect_video_faces
+                    )
+                indexed += 1
 
         for person_id in touched_people:
             self._clustering.recompute_person_centroid(person_id)

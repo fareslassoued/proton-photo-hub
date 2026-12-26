@@ -466,7 +466,7 @@ def test_video_thumbnail_indexing_semantics_missing_files_and_semantic_search(
     assert first.indexed == 2
     assert first.skipped == 1
     assert first.failed == 1
-    assert face_analyzer.calls == [str(photo_thumb)]
+    assert face_analyzer.calls == [str(video_thumb), str(photo_thumb)]
     assert media_repo.get_by_id(photo.id).indexed_status == "indexed"
     assert media_repo.get_by_id(video.id).indexed_status == "indexed"
     assert media_repo.get_by_id(video.id).indexed_model_version == MODEL_VERSION
@@ -483,7 +483,7 @@ def test_video_thumbnail_indexing_semantics_missing_files_and_semantic_search(
     assert second.indexed == 0
     assert second.skipped == 0
     assert second.failed == 0
-    assert face_analyzer.calls == [str(photo_thumb)]
+    assert face_analyzer.calls == [str(video_thumb), str(photo_thumb)]
 
     # OCR only runs on photos, never video thumbnails.
     ocr_result = indexer.index_pending_ocr_batch(limit=10)
@@ -505,7 +505,11 @@ def test_video_thumbnail_indexing_semantics_missing_files_and_semantic_search(
     assert third.indexed == 1
     assert media_repo.get_by_id(skipped_video.id).indexed_status == "indexed"
     assert vec_repo.get_media_embeddings([skipped_video.id])[skipped_video.id].shape == (768,)
-    assert face_analyzer.calls == [str(photo_thumb)]
+    assert face_analyzer.calls == [
+        str(video_thumb),
+        str(photo_thumb),
+        str(skipped_video_thumb),
+    ]
     after_photo = media_repo.get_by_id(photo.id)
     assert after_photo.synced_at == before_photo.synced_at
     assert after_photo.indexed_status == "indexed"

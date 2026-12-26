@@ -24,9 +24,22 @@ export function PeoplePage() {
   const [busyPersonIds, setBusyPersonIds] = useState<Record<number, "alias" | "merge">>({});
   const [quickBusy, setQuickBusy] = useState<"name" | "merge" | "ignore" | null>(null);
   const [rematching, setRematching] = useState(false);
+  const [inspectCluster, setInspectCluster] = useState<api.UnnamedCluster | null>(null);
+  const [clusterFaces, setClusterFaces] = useState<api.ClusterFace[]>([]);
+  const [clusterFacesTotal, setClusterFacesTotal] = useState(0);
+  const [clusterFacesLoading, setClusterFacesLoading] = useState(false);
+  const [clusterFacesLoadingMore, setClusterFacesLoadingMore] = useState(false);
+  const [clusterFacesError, setClusterFacesError] = useState<string | null>(null);
+  const [selectedFaceIds, setSelectedFaceIds] = useState<number[]>([]);
+  const [clusterFacePersonId, setClusterFacePersonId] = useState("");
+  const [clusterFaceNewName, setClusterFaceNewName] = useState("");
+  const [clusterFaceBusy, setClusterFaceBusy] = useState<
+    "assign" | "create" | "split" | "ignore" | null
+  >(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const inspectRequestIdRef = useRef(0);
+  const clusterFacesRequestIdRef = useRef(0);
 
   useEffect(() => {
     if (!notice) return;
@@ -190,6 +203,7 @@ export function PeoplePage() {
   const anyMutationBusy =
     rematching ||
     Boolean(quickBusy) ||
+    Boolean(clusterFaceBusy) ||
     Object.keys(busyClusterIds).length > 0 ||
     Object.keys(busyPersonIds).length > 0;
 
@@ -261,6 +275,218 @@ export function PeoplePage() {
     } finally {
       if (requestId === inspectRequestIdRef.current) setInspectLoadingMore(false);
     }
+  }
+
+  const closeClusterFaceInspector = useCallback(() => {
+    clusterFacesRequestIdRef.current += 1;
+    setInspectCluster(null);
+    setClusterFaces([]);
+    setClusterFacesTotal(0);
+    setClusterFacesLoading(false);
+    setClusterFacesLoadingMore(false);
+    setClusterFacesError(null);
+    setSelectedFaceIds([]);
+    setClusterFacePersonId("");
+    setClusterFaceNewName("");
+    setClusterFaceBusy(null);
+  }, []);
+
+  useEffect(() => {
+    if (!inspectCluster) return;
+    function handleKeyDown(event: KeyboardEvent) {
+      if (event.key === "Escape" && !clusterFaceBusy) {
+        closeClusterFaceInspector();
+      }
+    }
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [inspectCluster, clusterFaceBusy, closeClusterFaceInspector]);
+
+  async function handleInspectCluster(cluster: api.UnnamedCluster) {
+    const requestId = ++clusterFacesRequestIdRef.current;
+    setInspectCluster(cluster);
+    setClusterFaces([]);
+    setClusterFacesTotal(0);
+    setClusterFacesLoading(true);
+    setClusterFacesLoadingMore(false);
+    setClusterFacesError(null);
+    setSelectedFaceIds([]);
+    setClusterFacePersonId("");
+    setClusterFaceNewName("");
+    setClusterFaceBusy(null);
+    setError(null);
+    setNotice(null);
+    try {
+      if (typeof api.listClusterFaces !== "function") {
+        throw new Error("Face inspection is unavailable");
+      }
+      const res = await api.listClusterFaces(cluster.id, { limit: 120, offset: 0 });
+      if (requestId !== clusterFacesRequestIdRef.current) return;
+      const faces = Array.isArray(res?.faces) ? res.faces : [];
+      setClusterFaces(faces);
+      setClusterFacesTotal(typeof res?.total === "number" ? res.total : faces.length);
+    } catch (err) {
+      if (requestId !== clusterFacesRequestIdRef.current) return;
+      const msg = err instanceof Error ? err.message : "Failed to load cluster faces";
+      setClusterFacesError(msg);
+      setError(msg);
+    } finally {
+      if (requestId === clusterFacesRequestIdRef.current) {
+        setClusterFacesLoading(false);
+      }
+    }
+  }
+
+  async function handleClusterFacesLoadMore() {
+    if (!inspectCluster || clusterFacesLoadingMore || clusterFaceBusy) return;
+    const clusterId = inspectCluster.id;
+    const requestId = ++clusterFacesRequestIdRef.current;
+    setClusterFacesLoadingMore(true);
+    try {
+      if (typeof api.listClusterFaces !== "function") {
+        throw new Error("Face inspection is unavailable");
+      }
+      const res = await api.listClusterFaces(clusterId, {
+        limit: 120,
+        offset: clusterFaces.length,
+      });
+      if (requestId !== clusterFacesRequestIdRef.current) return;
+      const faces = Array.isArray(res?.faces) ? res.faces : [];
+      setClusterFaces((prev) => [...prev, ...faces]);
+      setClusterFacesTotal(
+        typeof res?.total === "number" ? res.total : clusterFaces.length + faces.length
+      );
+    } catch (err) {
+      if (requestId !== clusterFacesRequestIdRef.current) return;
+      setError(err instanceof Error ? err.message : "Failed to load more cluster faces");
+    } finally {
+      if (requestId === clusterFacesRequestIdRef.current) setClusterFacesLoadingMore(false);
+    }
+  }
+
+  function toggleClusterFaceSelected(faceId: number) {
+    setSelectedFaceIds((prev) =>
+      prev.includes(faceId) ? prev.filter((id) => id !== faceId) : [...prev, faceId]
+    );
+  }
+
+  function selectAllClusterFaces() {
+    setSelectedFaceIds(clusterFaces.map((face) => face.id));
+  }
+
+  async function refreshAfterClusterFaceMutation(clusterId: number) {
+    const data = await load();
+    if (data) {
+      clampQuickIndexAfterRemoval(data.unnamed_clusters);
+    }
+    const stillPresent = data
+      ? data.unnamed_clusters.some((item) => item.id === clusterId)
+      : true;
+    if (!stillPresent) {
+      closeClusterFaceInspector();
+      return;
+    }
+    const requestId = ++clusterFacesRequestIdRef.current;
+    setClusterFacesError(null);
+    try {
+      if (typeof api.listClusterFaces !== "function") return;
+      const res = await api.listClusterFaces(clusterId, { limit: 120, offset: 0 });
+      if (requestId !== clusterFacesRequestIdRef.current) return;
+      const faces = Array.isArray(res?.faces) ? res.faces : [];
+      if (faces.length === 0) {
+        closeClusterFaceInspector();
+        return;
+      }
+      setClusterFaces(faces);
+      setClusterFacesTotal(typeof res?.total === "number" ? res.total : faces.length);
+    } catch (err) {
+      if (requestId !== clusterFacesRequestIdRef.current) return;
+      if (!data) {
+        closeClusterFaceInspector();
+      } else {
+        const msg = err instanceof Error ? err.message : "Failed to refresh cluster faces";
+        setClusterFacesError(msg);
+        setError(msg);
+      }
+    }
+  }
+
+  async function runClusterFaceAction(
+    action: "assign" | "create" | "split" | "ignore",
+    task: () => Promise<string>
+  ) {
+    if (!inspectCluster || clusterFaceBusy || clusterFacesLoadingMore) return;
+    const clusterId = inspectCluster.id;
+    clusterFacesRequestIdRef.current += 1;
+    setClusterFacesLoadingMore(false);
+    setClusterFaceBusy(action);
+    setClusterFacesError(null);
+    setError(null);
+    setNotice(null);
+    try {
+      const message = await task();
+      setSelectedFaceIds([]);
+      setNotice(message);
+      await refreshAfterClusterFaceMutation(clusterId);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Face update failed";
+      setClusterFacesError(msg);
+      setError(msg);
+    } finally {
+      setClusterFaceBusy(null);
+    }
+  }
+
+  function assignSelectedFaces() {
+    if (selectedFaceIds.length === 0 || !clusterFacePersonId) return;
+    const ids = [...selectedFaceIds];
+    const personId = Number(clusterFacePersonId);
+    const person = people.find((item) => item.id === personId);
+    void runClusterFaceAction("assign", async () => {
+      if (typeof api.assignFaces !== "function") {
+        throw new Error("Assign faces is unavailable");
+      }
+      const updated = await api.assignFaces({ detection_ids: ids, person_id: personId });
+      return `Assigned ${ids.length} faces to ${updated?.name ?? person?.name ?? "person"}`;
+    });
+  }
+
+  function createAndAssignSelectedFaces() {
+    const name = clusterFaceNewName.trim();
+    if (!name || selectedFaceIds.length === 0) return;
+    const ids = [...selectedFaceIds];
+    void runClusterFaceAction("create", async () => {
+      if (typeof api.assignFaces !== "function") {
+        throw new Error("Assign faces is unavailable");
+      }
+      const updated = await api.assignFaces({ detection_ids: ids, person_name: name });
+      setClusterFaceNewName("");
+      return `Created ${updated?.name ?? name} with ${ids.length} faces`;
+    });
+  }
+
+  function splitSelectedFaces() {
+    if (selectedFaceIds.length === 0) return;
+    const ids = [...selectedFaceIds];
+    void runClusterFaceAction("split", async () => {
+      if (typeof api.splitFaces !== "function") {
+        throw new Error("Split faces is unavailable");
+      }
+      const result = await api.splitFaces(ids);
+      return `Split ${ids.length} faces into new cluster (${result?.cluster_id ?? "new"})`;
+    });
+  }
+
+  function ignoreSelectedFaces() {
+    if (selectedFaceIds.length === 0) return;
+    const ids = [...selectedFaceIds];
+    void runClusterFaceAction("ignore", async () => {
+      if (typeof api.ignoreFaces !== "function") {
+        throw new Error("Ignore faces is unavailable");
+      }
+      const result = await api.ignoreFaces(ids);
+      return `Ignored ${result?.ignored_count ?? ids.length} faces`;
+    });
   }
 
   async function handleAddAlias(personId: number) {
@@ -413,14 +639,24 @@ export function PeoplePage() {
             <strong>
               Quick Label ({quickIndex + 1} / {clusters.length}) — {activeQuickCluster.detection_count} faces
             </strong>
-            <button
-              type="button"
-              className="secondary"
-              disabled={Boolean(quickBusy) || rematching}
-              onClick={() => setQuickIndex(null)}
-            >
-              Exit
-            </button>
+            <div className="row">
+              <button
+                type="button"
+                className="secondary"
+                disabled={Boolean(quickBusy) || rematching || Boolean(clusterFaceBusy)}
+                onClick={() => void handleInspectCluster(activeQuickCluster)}
+              >
+                Inspect faces
+              </button>
+              <button
+                type="button"
+                className="secondary"
+                disabled={Boolean(quickBusy) || rematching}
+                onClick={() => setQuickIndex(null)}
+              >
+                Exit
+              </button>
+            </div>
           </div>
           <div className="crop-strip">
             {activeQuickCluster.sample_crop_urls.map((url, idx) => (
@@ -783,6 +1019,16 @@ export function PeoplePage() {
                       >
                         {busyAction === "ignore" ? "Ignoring..." : "Ignore"}
                       </button>
+                      <button
+                        type="button"
+                        className="secondary"
+                        disabled={
+                          Boolean(busyAction) || rematching || Boolean(clusterFaceBusy)
+                        }
+                        onClick={() => void handleInspectCluster(cluster)}
+                      >
+                        Inspect faces
+                      </button>
                     </div>
                     {busyAction && (
                       <div className="status-inline" role="status">
@@ -835,6 +1081,209 @@ export function PeoplePage() {
             }
           }}
         />
+      )}
+
+      {inspectCluster && (
+        <div
+          className="modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-label={`Inspect faces for cluster ${inspectCluster.id}`}
+          onClick={() => {
+            if (!clusterFaceBusy) closeClusterFaceInspector();
+          }}
+        >
+          <div
+            className="panel cluster-face-inspector"
+            onClick={(event) => event.stopPropagation()}
+          >
+            <div className="row" style={{ justifyContent: "space-between" }}>
+              <strong>
+                {clusterFacesLoading
+                  ? "Inspect faces — loading..."
+                  : `Inspect faces — ${clusterFaces.length} / ${clusterFacesTotal} faces`}
+              </strong>
+              <div className="row">
+                <button
+                  type="button"
+                  className="secondary"
+                  disabled={
+                    clusterFaces.length === 0 ||
+                    Boolean(clusterFaceBusy) ||
+                    clusterFacesLoadingMore
+                  }
+                  onClick={selectAllClusterFaces}
+                >
+                  Select all
+                </button>
+                <button
+                  type="button"
+                  className="secondary"
+                  disabled={
+                    selectedFaceIds.length === 0 ||
+                    Boolean(clusterFaceBusy) ||
+                    clusterFacesLoadingMore
+                  }
+                  onClick={() => setSelectedFaceIds([])}
+                >
+                  Clear selection
+                </button>
+                <button
+                  type="button"
+                  className="secondary"
+                  disabled={Boolean(clusterFaceBusy)}
+                  onClick={closeClusterFaceInspector}
+                >
+                  Close
+                </button>
+              </div>
+            </div>
+
+            {clusterFacesLoading && (
+              <div className="lightbox-status" role="status">
+                <span className="spinner" aria-hidden="true" />
+                <span>Loading cluster faces...</span>
+              </div>
+            )}
+
+            {clusterFacesError && (
+              <p className="error" role="alert">
+                {clusterFacesError}
+              </p>
+            )}
+
+            <div className="cluster-face-grid">
+              {clusterFaces.map((face) => {
+                const selected = selectedFaceIds.includes(face.id);
+                return (
+                  <label
+                    key={face.id}
+                    className={`cluster-face-tile${selected ? " selected" : ""}`}
+                  >
+                    <input
+                      type="checkbox"
+                      aria-label={`Select face ${face.id}`}
+                      checked={selected}
+                      disabled={Boolean(clusterFaceBusy)}
+                      onChange={() => toggleClusterFaceSelected(face.id)}
+                    />
+                    <img src={face.crop_url} alt={`Face ${face.id}`} loading="lazy" />
+                    <div className="cluster-face-meta">
+                      <span>{face.filename}</span>
+                      <span className="muted">
+                        {face.captured_at.slice(0, 10)} · {Math.round(face.confidence * 100)}%
+                      </span>
+                    </div>
+                  </label>
+                );
+              })}
+            </div>
+
+            {clusterFaces.length < clusterFacesTotal && (
+              <div className="row" style={{ justifyContent: "center" }}>
+                <button
+                  type="button"
+                  className="secondary"
+                  disabled={clusterFacesLoadingMore || Boolean(clusterFaceBusy)}
+                  onClick={() => void handleClusterFacesLoadMore()}
+                >
+                  {clusterFacesLoadingMore
+                    ? "Loading..."
+                    : `Load more faces (${clusterFaces.length} / ${clusterFacesTotal})`}
+                </button>
+              </div>
+            )}
+
+            {selectedFaceIds.length > 0 && (
+              <div className="panel cluster-face-actions">
+                <strong>{selectedFaceIds.length} selected</strong>
+                <div className="row">
+                  <select
+                    aria-label="Assign selected faces to existing person"
+                    value={clusterFacePersonId}
+                    disabled={Boolean(clusterFaceBusy) || clusterFacesLoadingMore}
+                    onChange={(event) => setClusterFacePersonId(event.target.value)}
+                  >
+                    <option value="">Assign to person...</option>
+                    {people.map((person) => (
+                      <option key={person.id} value={person.id}>
+                        {person.name}
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    disabled={
+                      !clusterFacePersonId ||
+                      Boolean(clusterFaceBusy) ||
+                      clusterFacesLoadingMore
+                    }
+                    onClick={assignSelectedFaces}
+                  >
+                    {clusterFaceBusy === "assign" ? "Assigning..." : "Assign selected"}
+                  </button>
+                </div>
+                <div className="row">
+                  <input
+                    type="text"
+                    aria-label="New person name for selected faces"
+                    placeholder="New person name..."
+                    value={clusterFaceNewName}
+                    disabled={Boolean(clusterFaceBusy) || clusterFacesLoadingMore}
+                    onChange={(event) => setClusterFaceNewName(event.target.value)}
+                    onKeyDown={(event) => {
+                      if (event.key === "Enter") {
+                        event.preventDefault();
+                        createAndAssignSelectedFaces();
+                      }
+                    }}
+                  />
+                  <button
+                    type="button"
+                    disabled={
+                      !clusterFaceNewName.trim() ||
+                      Boolean(clusterFaceBusy) ||
+                      clusterFacesLoadingMore
+                    }
+                    onClick={createAndAssignSelectedFaces}
+                  >
+                    {clusterFaceBusy === "create" ? "Creating..." : "Create & assign"}
+                  </button>
+                </div>
+                <div className="row">
+                  <button
+                    type="button"
+                    className="secondary"
+                    disabled={Boolean(clusterFaceBusy) || clusterFacesLoadingMore}
+                    onClick={splitSelectedFaces}
+                  >
+                    {clusterFaceBusy === "split" ? "Splitting..." : "Split to new cluster"}
+                  </button>
+                  <button
+                    type="button"
+                    className="danger"
+                    disabled={Boolean(clusterFaceBusy) || clusterFacesLoadingMore}
+                    onClick={ignoreSelectedFaces}
+                  >
+                    {clusterFaceBusy === "ignore" ? "Ignoring..." : "Ignore selected"}
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {clusterFaceBusy && (
+              <div className="status-inline" role="status">
+                {clusterFaceBusy === "assign"
+                  ? "Assigning selected faces to person..."
+                  : clusterFaceBusy === "create"
+                    ? "Creating person and assigning faces..."
+                    : clusterFaceBusy === "split"
+                      ? "Splitting selected faces into a new cluster..."
+                      : "Ignoring selected faces..."}
+              </div>
+            )}
+          </div>
+        </div>
       )}
 
       {notice && (

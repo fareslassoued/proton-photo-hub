@@ -78,6 +78,7 @@ describe("TimelinePage", () => {
     const card = await screen.findByRole("button", { name: /beach\.jpg/i });
     fireEvent.click(card);
 
+    fireEvent.click(await screen.findByRole("button", { name: /^Show faces$/i }));
     const overlay = await screen.findByRole("button", { name: /Tag face/i });
     fireEvent.click(overlay);
 

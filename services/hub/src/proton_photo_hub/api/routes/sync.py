@@ -80,6 +80,8 @@ def index_status(request: Request) -> dict[str, object]:
     return {
         "model_version": ctx.settings.index_model_version,
         "index_video_thumbnails": ctx.settings.index_video_thumbnails,
+        "detect_video_faces": ctx.settings.detect_video_faces,
+        "index_batch_size": ctx.settings.index_batch_size,
         "counts": ctx.media_repo.get_index_counts(),
     }
 

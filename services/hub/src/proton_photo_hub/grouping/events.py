@@ -15,10 +15,23 @@ def _parse_iso(ts: str) -> datetime:
     return datetime.fromisoformat(normalized)
 
 
-def _format_event_title(start: datetime, end: datetime) -> str:
+def _format_event_title(start: datetime, end: datetime, place: str | None = None) -> str:
     if start.date() == end.date():
-        return start.strftime("%B %-d, %Y")
-    return f"{start.strftime('%b %-d')} – {end.strftime('%b %-d, %Y')}"
+        date_title = start.strftime("%B %-d, %Y")
+    else:
+        date_title = f"{start.strftime('%b %-d')} – {end.strftime('%b %-d, %Y')}"
+    return f"{place} · {date_title}" if place else date_title
+
+
+def _dominant_place(items: list[MediaItemRecord]) -> str | None:
+    counts: dict[str, int] = {}
+    for item in items:
+        place = (item.place_city or "").strip() or (item.place_label or "").strip()
+        if place:
+            counts[place] = counts.get(place, 0) + 1
+    if not counts:
+        return None
+    return min(counts.items(), key=lambda pair: (-pair[1], pair[0].lower(), pair[0]))[0]
 
 
 class EventService:
@@ -80,7 +93,7 @@ class EventService:
             valid_keys.add(event_key)
             self._group_repo.upsert_event(
                 event_key=event_key,
-                title=_format_event_title(start_dt, end_dt),
+                title=_format_event_title(start_dt, end_dt, _dominant_place(group)),
                 start_at=group[0].captured_at,
                 end_at=group[-1].captured_at,
                 item_count=len(group),

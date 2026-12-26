@@ -272,12 +272,49 @@ def _migration_005_person_prototypes(
         conn.execute(statement)
 
 
+def _migration_006_places_video_faces_indexes(
+    conn: sqlite3.Connection, _semantic_dim: int, _face_dim: int
+) -> None:
+    statements = [
+        "ALTER TABLE media_items ADD COLUMN place_city TEXT",
+        "ALTER TABLE media_items ADD COLUMN place_region TEXT",
+        "ALTER TABLE media_items ADD COLUMN place_country TEXT",
+        (
+            "ALTER TABLE media_items ADD COLUMN place_resolved INTEGER NOT NULL DEFAULT 0 "
+            "CHECK (place_resolved IN (0, 1))"
+        ),
+        (
+            "ALTER TABLE media_items ADD COLUMN video_faces_checked INTEGER NOT NULL DEFAULT 0 "
+            "CHECK (video_faces_checked IN (0, 1))"
+        ),
+        (
+            "CREATE INDEX IF NOT EXISTS idx_media_items_place_resolved "
+            "ON media_items (place_resolved, deleted_at)"
+        ),
+        (
+            "CREATE INDEX IF NOT EXISTS idx_media_items_place_lookup "
+            "ON media_items (place_city, place_country)"
+        ),
+        (
+            "CREATE INDEX IF NOT EXISTS idx_media_items_type_captured "
+            "ON media_items (media_type, deleted_at, captured_at DESC, uid ASC)"
+        ),
+        (
+            "CREATE INDEX IF NOT EXISTS idx_media_items_video_faces "
+            "ON media_items (media_type, indexed_status, video_faces_checked)"
+        ),
+    ]
+    for statement in statements:
+        conn.execute(statement)
+
+
 MIGRATIONS: list[tuple[int, str, MigrationFn]] = [
     (1, "initial_schema", _migration_001_initial),
     (2, "person_aliases", _migration_002_person_aliases),
     (3, "rich_metadata_and_ocr", _migration_003_rich_metadata_and_ocr),
     (4, "incremental_sync_reconcile", _migration_004_incremental_sync_reconcile),
     (5, "person_prototypes", _migration_005_person_prototypes),
+    (6, "places_video_faces_indexes", _migration_006_places_video_faces_indexes),
 ]
 
 
