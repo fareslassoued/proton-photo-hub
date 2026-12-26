@@ -1,12 +1,12 @@
 ## Summary
 
-<!-- What does this change and why? Link related issues or OpenSpec changes. -->
+<!-- What does this change and why? Link any related issues. -->
 
 ## Scope
 
 - [ ] Diff is focused on this change; no unrelated refactors or formatting churn
 - [ ] No generated or local runtime artifacts are included (`data/`, `dist/`, `node_modules/`, `.env`, `*.sqlite*`)
-- [ ] OpenSpec change/spec and `CONTEXT.md` / ADR docs are updated when behavior or terminology changed
+- [ ] `README.md`, `CONTEXT.md`, and ADR docs are updated when behavior or terminology changed
 
 ## Verification
 

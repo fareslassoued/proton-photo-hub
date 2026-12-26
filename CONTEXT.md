@@ -32,6 +32,10 @@ _Avoid_: Dynamic album, saved view, filter preset
 An automatically generated time-bounded grouping of Media Items representing a distinct occasion such as a day out or trip, whose user-edited title is preserved across sync refreshes.
 _Avoid_: Trip, moment, story, cluster
 
+**Place**:
+A human-readable city, region, and country label resolved offline from a Media Item's valid GPS coordinates for place search, timeline filters, and Event title prefixes.
+_Avoid_: Location, geotag, address, pin
+
 **Proton Connector**:
 The isolated read-only boundary responsible for authenticating with Proton, reading timeline updates, fetching thumbnails, and streaming full-resolution Media Items on demand.
 _Avoid_: Syncer, scraper, bridge-cli

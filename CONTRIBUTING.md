@@ -21,7 +21,6 @@ By participating, you agree to follow our [Code of Conduct](CODE_OF_CONDUCT.md).
   sidecar.
 - `web/` — Vite + React + TypeScript PC web interface.
 - `docs/` — architecture decision records and deployment guides.
-- `openspec/` — OpenSpec change proposals, specs, design notes, and tasks.
 - Root docs: [`README.md`](README.md), [`CONTEXT.md`](CONTEXT.md),
   [`AGENTS.md`](AGENTS.md), [`SECURITY.md`](SECURITY.md),
   [`CHANGELOG.md`](CHANGELOG.md).
@@ -30,18 +29,14 @@ By participating, you agree to follow our [Code of Conduct](CODE_OF_CONDUCT.md).
 
 - [`CONTEXT.md`](CONTEXT.md) — authoritative domain vocabulary (Media Item,
   Person, Face Detection, Face Cluster, Collection, Smart Collection, Event,
-  Proton Connector, Pairing Token). Use these terms in code, API names, DB
-  tables, tests, and UI copy.
+  Place, Proton Connector, Pairing Token). Use these terms in code, API names,
+  DB tables, tests, and UI copy.
 - [`AGENTS.md`](AGENTS.md) — repository gotchas (Node 24 Proton SDK hooks, SQLite
   DDL transaction rules, WSL2 CUDA preloading, face clustering overrides,
   Vite/Vitest config separation).
 - ADRs:
   - [`docs/adr/0001-proton-native-thumbnails-first-local-hub.md`](docs/adr/0001-proton-native-thumbnails-first-local-hub.md)
   - [`docs/adr/0002-python-core-with-isolated-ts-proton-sidecar.md`](docs/adr/0002-python-core-with-isolated-ts-proton-sidecar.md)
-- Active specifications in `openspec/specs/` and in-progress changes in
-  `openspec/changes/`. For non-trivial features or behavior changes, propose an
-  OpenSpec change (`proposal.md`, `design.md`, `tasks.md`, and capability
-  deltas) before or alongside implementation.
 
 ## Offline Development Setup
 
@@ -89,18 +84,12 @@ npm --prefix web test
 npm --prefix web run build
 ```
 
-Optional documentation and OpenSpec checks:
-
-```bash
-openspec validate <change-name> --strict --no-interactive
-```
-
 ## Pull Request Guidelines
 
 - Keep changes focused and scoped to the problem you are solving; avoid drive-by
   refactors or unrelated formatting churn.
 - Follow existing conventions and the domain vocabulary in `CONTEXT.md`.
-- Update `README.md`, `.env.example`, OpenSpec artifacts, and relevant ADRs when
+- Update `README.md`, `.env.example`, `CONTEXT.md`, and relevant ADRs when
   behavior, configuration, API routes, or deployment steps change.
 - Add or update tests for bug fixes and behavior changes. Tests must run offline
   with `HUB_ML_BACKEND=stub` and must not require live Proton credentials or

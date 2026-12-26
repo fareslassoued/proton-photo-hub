@@ -7,7 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Added — v0.2 Daily-Driver (Places, Video Faces, UX & Indexing Speed)
+## [0.2.0] - 2026-12-26
+
+### Added
 
 - **Offline GPS → Places:** 100% local reverse geocoding via `reverse-geocode`
   (GeoNames KDTree, zero network calls, invalid/null-island coordinates marked
@@ -42,8 +44,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     locked overrides, recompute prototypes, and retire emptied clusters.
   - Settings: Places backfill status/control and pending video-face scan
     counters/controls.
-- **Docs & packaging:** updated `.env.example`, `compose.yaml`, README, and
-  `NOTICE` (offline GeoNames CC-BY attribution).
+- **Docs & packaging:** updated `.env.example`, `compose.yaml`, README,
+  `CONTEXT.md` (`Place`), `AGENTS.md` (WSL2 `ffmpeg` and `(0.0, 0.0)` GPS
+  gotchas), and `NOTICE` (offline GeoNames CC-BY attribution); moved OpenSpec
+  workflow specs out of git into a maintainer-local store.
 
 ## [0.1.0] - 2026-12-21
 

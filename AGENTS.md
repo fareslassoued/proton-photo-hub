@@ -3,7 +3,7 @@
 ## Context pointers
 - Domain vocabulary (authoritative): `CONTEXT.md` — read before naming APIs, DB tables, or UI copy.
 - Architecture decisions: `docs/adr/0001-proton-native-thumbnails-first-local-hub.md`, `docs/adr/0002-python-core-with-isolated-ts-proton-sidecar.md` — read before changing storage, streaming, or process boundaries.
-- Active specifications: `openspec/specs/` — read the matching capability spec before changing sync, indexing, search, grouping, pairing, or Web UI behavior.
+- Active specifications (optional maintainer-local OpenSpec store, not tracked in git): if `openspec store list` includes `proton-photo-hub`, inspect specs via `--store proton-photo-hub`; otherwise rely on `CONTEXT.md`, `docs/adr/`, and tests.
 
 ## Repo gotchas
 - **Proton SDK on Node 24**: Keep `@protontech/drive-sdk` (`0.25.0`) and `@protontech/crypto` (`2.2.0`) pinned to exact versions and load them lazily through `registerProtonSdkHooks()` in `services/proton-connector/src/sdkLoader.ts` (they ship extensionless ESM, unattributed JSON, and raw `.ts` under `node_modules`). Use the hyphen-free `x-pm-appversion` header `external-drive-protonphotohub@0.1.0`; hyphens inside the app section trigger Proton HTTP 400 code `2064` (`Invalid section name`).
@@ -14,3 +14,5 @@
 - **Web Vite/Vitest configs**: Keep `web/vite.config.ts` and `web/vitest.config.ts` separate (with `"include": ["src"]` in `web/tsconfig.json`) to avoid Vite 6 / Vitest 2 `tsc --noEmit` type conflicts.
 - **Hub CLI CWD (`--project` vs `--directory`)**: Use `uv run --project services/hub proton-photo-hub serve` from repo root so repo-root `.env` and relative paths resolve against the repo root; keep `uv run --directory services/hub` for `pytest`/`ruff` (so `testpaths = ["tests"]` resolves) and for existing dev setups storing data under `services/hub/data/`.
 - **Loopback & reverse-proxy boundary**: `services/hub/src/proton_photo_hub/api/auth.py` trusts only direct TCP socket peer `127.0.0.1`/`::1` as loopback and validates `Origin` against `Host` (not `X-Forwarded-Host`), so localhost proxies (such as `tailscale serve` pointing at `127.0.0.1:8787`) conflict with Pairing Token / CSRF auth; remote access should bind over a non-loopback peer (e.g. Tailscale WireGuard interface) or use a non-loopback TLS proxy that preserves `Host` and sends `X-Forwarded-Proto: https`.
+- **WSL2 `ffmpeg` NVENC**: `h264_nvenc` segfaults (`rc=139`) on WSL2 hosts; keep on-demand browser H.264 video transcoding (`services/hub/src/proton_photo_hub/sync/transcode.py`) on CPU `libx264` (`-preset superfast -pix_fmt yuv420p` with even-dimension scaling, `-nostdin`, and `stderr=subprocess.DEVNULL`).
+- **Proton `(0.0, 0.0)` GPS placeholder**: Proton Photos emits `(0.0, 0.0)` on non-geotagged items; `OfflinePlaceResolver` (`services/hub/src/proton_photo_hub/ml/places.py`) must mark `(0, 0)` and out-of-range coordinates as resolved-empty rather than reverse-geocoding them.

@@ -51,6 +51,6 @@ body:
     id: additional-context
     attributes:
       label: Additional context
-      description: Mockups, links to related OpenSpec changes, or other details.
+      description: Mockups, links to related issues/PRs, or other details.
     validations:
       required: false
