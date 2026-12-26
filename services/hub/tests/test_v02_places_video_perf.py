@@ -422,6 +422,16 @@ def test_search_place_filter_escaping_smart_collection_and_places_endpoint(
             "place-photo",
             "place-video",
         }
+        known_places = media_repo.list_known_place_names()
+        assert "Testville, Testland" in known_places
+        assert "Otherton, Testland" in known_places
+        parsed_label = parse_query(
+            "Testville, Testland sunset",
+            known_people=[],
+            known_places=known_places,
+        )
+        assert parsed_label.place_contains == "Testville, Testland"
+        assert parsed_label.semantic_text == "sunset"
 
         smart = group_repo.create_collection(
             "Testville Smart", kind="smart", smart_query="Testville"

@@ -3,7 +3,7 @@
 - change: v02-web-daily-driver-ux
 - mode: deep
 - lens: grill-with-docs
-- phase: review
+- phase: ship
 - gate: none
 - owner: opencode-go/deepseek-v4.1-flash
 - variant: high
@@ -35,3 +35,4 @@
   - `web/vite.config.ts`, `web/vitest.config.ts`, and `web/tsconfig.json` untouched; no `services/**` or root docs modified; no push performed.
 - Phase 3 review remediation complete on `feat/v0.2-daily-driver`: fixed Place chip query token mismatch (`city || country || label`), `IntersectionObserver` error/empty-page retry loop and draft-filter coupling, `loadYears` race guard, `+0 more places` toggle edge case, Lightbox `Find similar` stale-response race, bounded `prefetchCacheRef` cleanup, Lightbox ARIA semantics, People Cluster Face Inspector toast `z-index`, `Escape`/loading/inline-error ergonomics, `clusterFacesLoadingMore` mutation guard, Quick Label index clamp, and sticky month header CSS offset.
 - Wave 2 root docs (`README.md`, `NOTICE`, `.env.example`, `compose.yaml`, `CHANGELOG.md`) updated.
+- Full `"City, Country"` place label polish: Timeline Place chips, active search filter, Smart Collection serialization, and suggested names now use the full `place.label`.

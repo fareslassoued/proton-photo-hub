@@ -3,7 +3,7 @@
 - change: v02-hub-places-video-perf
 - mode: deep
 - lens: grill-with-docs
-- phase: review
+- phase: ship
 - gate: none
 - owner: opencode-go/deepseek-v4.1-flash
 - variant: high
@@ -30,3 +30,4 @@
 - Proton connector built locally (gitignored) for `test_launcher.py`; no connector files committed.
 - `index_model_version` unchanged; DDL executed statement-by-statement inside `Database.transaction()`; `/media/years` and `/media/memories` registered before `/media/{uid}`.
 - Wave 2 root docs (`README.md`, `NOTICE`, `.env.example`, `compose.yaml`, `CHANGELOG.md`) updated.
+- Full `"City, Country"` place label polish: `list_known_place_names()` now includes formatted place labels so natural-language queries match `"City, Country"` cleanly.

@@ -443,22 +443,18 @@ class MediaRepository:
 
     def list_known_place_names(self) -> list[str]:
         with self._db.read() as conn:
-            rows = conn.execute(
-                """
-                SELECT place_city AS name FROM media_items
-                WHERE deleted_at IS NULL AND place_resolved = 1
-                  AND place_city IS NOT NULL AND place_city != ''
-                UNION
-                SELECT place_region AS name FROM media_items
-                WHERE deleted_at IS NULL AND place_resolved = 1
-                  AND place_region IS NOT NULL AND place_region != ''
-                UNION
-                SELECT place_country AS name FROM media_items
-                WHERE deleted_at IS NULL AND place_resolved = 1
-                  AND place_country IS NOT NULL AND place_country != ''
-                """
-            ).fetchall()
-        names = {str(row["name"]).strip() for row in rows if str(row["name"]).strip()}
+            rows = self._place_rows(conn)
+        names: set[str] = set()
+        for row in rows:
+            city = (row["place_city"] or "").strip() or None
+            region = (row["place_region"] or "").strip() or None
+            country = (row["place_country"] or "").strip() or None
+            for part in (city, region, country):
+                if part:
+                    names.add(part)
+            label = format_place_label(city, region, country)
+            if label:
+                names.add(label)
         return sorted(names, key=lambda name: (name.lower(), name))
 
     def list_years(self, *, media_type: str | None = None) -> list[dict[str, int]]:

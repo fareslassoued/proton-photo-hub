@@ -133,13 +133,6 @@ export function TimelinePage() {
     dateTo: "",
   });
 
-  function resolvePlaceQueryValue(label: string, placesList: api.SearchPlaceCount[]): string {
-    const trimmed = label.trim();
-    if (!trimmed) return "";
-    const match = placesList.find((item) => item.label === trimmed);
-    return (match?.city?.trim() || match?.country?.trim() || trimmed);
-  }
-
   useEffect(() => {
     if (!smartNotice) return;
     const timer = window.setTimeout(() => setSmartNotice(null), 5000);
@@ -225,7 +218,7 @@ export function TimelinePage() {
             placeQuery:
               override?.place !== undefined
                 ? override.place
-                : resolvePlaceQueryValue(selectedPlace, places),
+                : selectedPlace.trim(),
             hasText: override?.hasText ?? hasTextOnly,
             mediaType: override?.mediaType ?? mediaType,
             dateFrom: override?.dateFrom ?? dateFrom,
@@ -362,9 +355,7 @@ export function TimelinePage() {
 
   function togglePlaceChip(place: api.SearchPlaceCount) {
     const nextLabel = selectedPlace === place.label ? "" : place.label;
-    const nextQuery = nextLabel
-      ? (place.city?.trim() || place.country?.trim() || place.label.trim())
-      : "";
+    const nextQuery = nextLabel.trim();
     setSelectedPlace(nextLabel);
     void runSearch({ place: nextQuery });
   }
@@ -427,12 +418,8 @@ export function TimelinePage() {
       parts.push(person.name);
     }
     if (selectedPlace) {
-      const chosenPlace = places.find((place) => place.label === selectedPlace);
-      const placeValue = (chosenPlace?.city || selectedPlace).trim();
-      const mentionedInQuery =
-        baseQuery &&
-        (queryMentionsName(baseQuery, placeValue) ||
-          (Boolean(chosenPlace?.label) && queryMentionsName(baseQuery, chosenPlace!.label)));
+      const placeValue = selectedPlace.trim();
+      const mentionedInQuery = Boolean(baseQuery && queryMentionsName(baseQuery, placeValue));
       if (placeValue && !mentionedInQuery && !/\bplace:/i.test(baseQuery)) {
         parts.push(
           /\s/.test(placeValue)
@@ -469,8 +456,7 @@ export function TimelinePage() {
       parts.push(person.name);
     }
     if (selectedPlace) {
-      const chosenPlace = places.find((place) => place.label === selectedPlace);
-      parts.push(chosenPlace?.city || selectedPlace);
+      parts.push(selectedPlace.trim());
     }
     for (const tag of selectedTags) parts.push(formatTagLabel(tag));
     if (hasTextOnly) parts.push("Documents");

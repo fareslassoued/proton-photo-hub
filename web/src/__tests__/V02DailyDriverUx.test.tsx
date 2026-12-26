@@ -252,7 +252,8 @@ describe("Timeline daily-driver discovery", () => {
     const places: api.SearchPlaceCount[] = [
       { label: "Lakeside, Fjordland", city: "Lakeside", country: "Fjordland", count: 12 },
       { label: "Lake City, Fjordland", city: "Lake City", country: "Fjordland", count: 9 },
-      ...Array.from({ length: 8 }, (_, index) => ({
+      { label: "Fjordland", city: null, country: "Fjordland", count: 5 },
+      ...Array.from({ length: 7 }, (_, index) => ({
         label: `Town ${index + 1}, Exampleland`,
         city: `Town ${index + 1}`,
         country: "Exampleland",
@@ -288,41 +289,53 @@ describe("Timeline daily-driver discovery", () => {
       await screen.findByRole("button", { name: /Lakeside, Fjordland \(12\)/i })
     ).toBeInTheDocument();
     expect(
-      screen.queryByRole("button", { name: /Town 7, Exampleland/i })
+      screen.queryByRole("button", { name: /Town 6, Exampleland/i })
     ).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: /\+2 more places/i }));
     expect(
-      screen.getByRole("button", { name: /Town 7, Exampleland \(2\)/i })
+      screen.getByRole("button", { name: /Town 6, Exampleland \(2\)/i })
     ).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: /Lakeside, Fjordland \(12\)/i }));
     await waitFor(() => {
       expect(api.searchMedia).toHaveBeenLastCalledWith(
-        expect.objectContaining({ place: "Lakeside" })
+        expect.objectContaining({ place: "Lakeside, Fjordland" })
       );
     });
-    expect(await screen.findByText("Place: Lakeside")).toBeInTheDocument();
+    expect(await screen.findByText("Place: Lakeside, Fjordland")).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: /Save as Smart Collection/i }));
-    expect(await screen.findByText("place:Lakeside")).toBeInTheDocument();
+    expect(await screen.findByText('place:"Lakeside, Fjordland"')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /^Cancel$/i }));
+
+    fireEvent.click(screen.getByRole("button", { name: /^Fjordland \(5\)$/i }));
+    await waitFor(() => {
+      expect(api.searchMedia).toHaveBeenLastCalledWith(
+        expect.objectContaining({ place: "Fjordland" })
+      );
+    });
+    expect(await screen.findByText("Place: Fjordland")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /Save as Smart Collection/i }));
+    expect(await screen.findByText("place:Fjordland")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: /^Cancel$/i }));
 
     fireEvent.click(screen.getByRole("button", { name: /Lake City, Fjordland \(9\)/i }));
     await waitFor(() => {
       expect(api.searchMedia).toHaveBeenLastCalledWith(
-        expect.objectContaining({ place: "Lake City" })
+        expect.objectContaining({ place: "Lake City, Fjordland" })
       );
     });
-    expect(await screen.findByText("Place: Lake City")).toBeInTheDocument();
+    expect(await screen.findByText("Place: Lake City, Fjordland")).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: /Save as Smart Collection/i }));
-    expect(await screen.findByText('place:"Lake City"')).toBeInTheDocument();
+    expect(await screen.findByText('place:"Lake City, Fjordland"')).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: /^Save$/i }));
     await waitFor(() => {
       expect(api.createCollection).toHaveBeenCalledWith({
         name: expect.any(String),
         kind: "smart",
-        smart_query: 'place:"Lake City"',
+        smart_query: 'place:"Lake City, Fjordland"',
       });
     });
     expect(await screen.findByText(/Saved Smart Collection/i)).toBeInTheDocument();
