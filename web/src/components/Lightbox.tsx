@@ -226,7 +226,9 @@ export function Lightbox({
     if (!start || !touch) return;
     const dx = touch.clientX - start.x;
     const dy = touch.clientY - start.y;
-    if (Math.abs(dx) >= 50 && Math.abs(dx) > Math.abs(dy)) {
+    if (dy >= 90 && Math.abs(dy) > Math.abs(dx) * 1.5) {
+      onClose();
+    } else if (Math.abs(dx) >= 50 && Math.abs(dx) > Math.abs(dy)) {
       navigate(dx < 0 ? 1 : -1);
     }
   }

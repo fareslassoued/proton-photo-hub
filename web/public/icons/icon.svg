@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="Proton Photo Hub">
+  <rect width="512" height="512" rx="96" fill="#0f1117" />
+  <circle cx="256" cy="256" r="132" fill="#171b24" stroke="#7c5cff" stroke-width="26" />
+  <g stroke="#7c5cff" stroke-width="20" stroke-linecap="round">
+    <line x1="256" y1="128" x2="276" y2="202" />
+    <line x1="367" y1="181" x2="307" y2="226" />
+    <line x1="367" y1="331" x2="307" y2="286" />
+    <line x1="256" y1="384" x2="276" y2="310" />
+    <line x1="145" y1="331" x2="205" y2="286" />
+    <line x1="145" y1="181" x2="205" y2="226" />
+  </g>
+  <circle cx="256" cy="256" r="36" fill="#7c5cff" />
+</svg>
