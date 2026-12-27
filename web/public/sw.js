@@ -37,19 +37,26 @@ self.addEventListener("fetch", (event) => {
   const url = new URL(request.url);
   if (url.origin !== self.location.origin) return;
 
-  // Never intercept or cache API JSON, thumbnails, face crops, or originals.
-  if (url.pathname.startsWith("/api/")) return;
+  // Never intercept or cache API JSON, thumbnails, Face Detections, or originals.
+  if (url.pathname === "/api" || url.pathname.startsWith("/api/")) return;
 
   if (request.mode === "navigate") {
     event.respondWith(
       fetch(request)
         .then((response) => {
-          if (response.ok && response.type === "basic") {
+          const contentType = (response.headers.get("content-type") || "").toLowerCase();
+          if (
+            response.status === 200 &&
+            response.type === "basic" &&
+            contentType.includes("text/html")
+          ) {
             const copy = response.clone();
-            caches
-              .open(CACHE_NAME)
-              .then((cache) => cache.put("/", copy))
-              .catch(() => undefined);
+            event.waitUntil(
+              caches
+                .open(CACHE_NAME)
+                .then((cache) => cache.put("/", copy))
+                .catch(() => undefined)
+            );
           }
           return response;
         })
@@ -73,7 +80,8 @@ self.addEventListener("fetch", (event) => {
         if (cached) return cached;
         const response = await fetch(request);
         if (response.ok && response.type === "basic") {
-          cache.put(request, response.clone()).catch(() => undefined);
+          const copy = response.clone();
+          event.waitUntil(cache.put(request, copy).catch(() => undefined));
         }
         return response;
       })

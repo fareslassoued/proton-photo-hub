@@ -41,12 +41,13 @@ export function parsePairingQrValue(raw: string): string | null {
           return pin;
         }
       }
+      return null;
     } catch {
       // Not valid JSON; fall through to URL/hash parsing.
     }
   }
 
-  const hashMatch = trimmed.match(/(?:^|#)pair=(\d{6})(?:&|$)/);
+  const hashMatch = trimmed.match(/#pair=(\d{6})(?:&|$)/);
   if (hashMatch) {
     return hashMatch[1] ?? null;
   }

@@ -132,6 +132,7 @@ export function App() {
     let active = true;
     let stream: MediaStream | null = null;
     let timer: number | null = null;
+    let attachedVideo: HTMLVideoElement | null = null;
 
     const stopStream = (media: MediaStream | null) => {
       if (!media) return;
@@ -154,6 +155,10 @@ export function App() {
         stopStream(stream);
         stream = null;
       }
+      if (attachedVideo && attachedVideo.srcObject) {
+        attachedVideo.srcObject = null;
+      }
+      attachedVideo = null;
       const video = videoRef.current;
       if (video && video.srcObject) {
         video.srcObject = null;
@@ -176,6 +181,7 @@ export function App() {
         return;
       }
       try {
+        const detector = new Detector({ formats: ["qr_code"] });
         const media = await navigator.mediaDevices.getUserMedia({
           video: { facingMode: "environment" },
           audio: false,
@@ -187,9 +193,17 @@ export function App() {
         stream = media;
         const video = videoRef.current;
         if (video) {
+          attachedVideo = video;
           video.srcObject = media;
+          try {
+            const playResult = video.play?.();
+            if (playResult && typeof playResult.catch === "function") {
+              playResult.catch(() => undefined);
+            }
+          } catch {
+            // Ignore autoplay rejections or environments without play() support.
+          }
         }
-        const detector = new Detector({ formats: ["qr_code"] });
 
         const detectLoop = async () => {
           if (!active) return;
@@ -203,6 +217,7 @@ export function App() {
                 if (parsed) {
                   finish();
                   setPin(parsed);
+                  setDeviceName(suggestDeviceName(navigator.userAgent));
                   setPairNotice(PAIRING_QR_NOTICE);
                   setScanError(null);
                   setScanning(false);
@@ -221,7 +236,9 @@ export function App() {
         };
         void detectLoop();
       } catch (err) {
-        if (active) {
+        const wasActive = active;
+        finish();
+        if (wasActive) {
           setScanError(err instanceof Error ? err.message : "Could not access the camera.");
           setScanning(false);
         }
@@ -365,7 +382,11 @@ export function App() {
                 On the host PC, open <code>http://127.0.0.1:8787/settings</code> and click{" "}
                 <strong>Generate pairing PIN</strong>, then enter the 6-digit code below.
               </p>
-              {pairNotice && <p className="muted pairing-notice">{pairNotice}</p>}
+              {pairNotice && (
+                <p className="muted pairing-notice" role="status">
+                  {pairNotice}
+                </p>
+              )}
               <label htmlFor="pairing-pin" className="muted">
                 6-digit pairing PIN
               </label>
@@ -394,6 +415,7 @@ export function App() {
                   <video
                     ref={videoRef}
                     className="pairing-scanner-video"
+                    aria-label="QR code camera preview"
                     muted
                     playsInline
                     autoPlay
@@ -401,8 +423,16 @@ export function App() {
                   <p className="muted">Point the camera at the host pairing QR code.</p>
                 </div>
               )}
-              {scanError && <p className="error">{scanError}</p>}
-              {pairError && <p className="error">{pairError}</p>}
+              {scanError && (
+                <p className="error" role="alert">
+                  {scanError}
+                </p>
+              )}
+              {pairError && (
+                <p className="error" role="alert">
+                  {pairError}
+                </p>
+              )}
               {canScanQr &&
                 (scanning ? (
                   <button
@@ -416,7 +446,10 @@ export function App() {
                   <button
                     type="button"
                     className="secondary"
-                    onClick={() => setScanning(true)}
+                    onClick={() => {
+                      setScanError(null);
+                      setScanning(true);
+                    }}
                   >
                     Scan QR code
                   </button>

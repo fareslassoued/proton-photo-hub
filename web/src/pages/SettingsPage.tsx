@@ -39,6 +39,7 @@ export function SettingsPage() {
   const [qrHubUrl, setQrHubUrl] = useState("");
   const [copiedPairUrl, setCopiedPairUrl] = useState(false);
   const copyResetTimerRef = useRef<number | null>(null);
+  const qrHubUrlTouchedRef = useRef(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [isSyncing, setIsSyncing] = useState(false);
   const [syncSummary, setSyncSummary] = useState<string | null>(null);
@@ -85,8 +86,8 @@ export function SettingsPage() {
         const suggestedHubUrl =
           devicesData.public_url ||
           (typeof window !== "undefined" ? window.location.origin : "");
-        if (suggestedHubUrl) {
-          setQrHubUrl((prev) => prev || suggestedHubUrl);
+        if (suggestedHubUrl && !qrHubUrlTouchedRef.current) {
+          setQrHubUrl(suggestedHubUrl);
         }
       } catch (err) {
         const isForbidden =
@@ -95,8 +96,8 @@ export function SettingsPage() {
         if (isForbidden) {
           setDevices([]);
           setIsLanClient(true);
-          if (typeof window !== "undefined") {
-            setQrHubUrl((prev) => prev || window.location.origin);
+          if (typeof window !== "undefined" && !qrHubUrlTouchedRef.current) {
+            setQrHubUrl(window.location.origin);
           }
         } else {
           throw err;
@@ -245,15 +246,28 @@ export function SettingsPage() {
   }
 
   async function handleGeneratePin() {
+    setError(null);
+    if (copyResetTimerRef.current !== null) {
+      window.clearTimeout(copyResetTimerRef.current);
+      copyResetTimerRef.current = null;
+    }
+    setCopiedPairUrl(false);
     const hubUrl = qrHubUrl.trim() || window.location.origin;
-    const res = await api.createPairingPin(hubUrl);
-    setPinInfo(res);
-    setNowMs(Date.now());
+    try {
+      const res = await api.createPairingPin(hubUrl);
+      setPinInfo(res);
+      setNowMs(Date.now());
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to generate pairing PIN");
+    }
   }
 
   async function handleCopyPairUrl() {
+    if (!pairUrl || typeof navigator === "undefined" || !navigator.clipboard?.writeText) {
+      return;
+    }
     try {
-      await navigator.clipboard?.writeText(pairUrl);
+      await navigator.clipboard.writeText(pairUrl);
     } catch {
       return;
     }
@@ -494,7 +508,10 @@ export function SettingsPage() {
             value={qrHubUrl}
             disabled={isLanClient}
             placeholder="https://your-hub.example"
-            onChange={(event) => setQrHubUrl(event.target.value)}
+            onChange={(event) => {
+              qrHubUrlTouchedRef.current = true;
+              setQrHubUrl(event.target.value);
+            }}
           />
         </div>
 

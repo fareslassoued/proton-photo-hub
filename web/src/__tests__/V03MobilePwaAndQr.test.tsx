@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App, suggestDeviceName } from "../App";
@@ -191,9 +191,11 @@ describe("QR pairing utilities", () => {
       "abcdef",
       "https://hub.example.test/",
       "https://hub.example.test/#other=123456",
+      "pair=123456",
       "#pair=12345",
       '{"pin":"12345"}',
       '{"pin":123456}',
+      '{"note":"#pair=123456"}',
       "{not-json",
       "hello world",
     ];
@@ -296,6 +298,95 @@ describe("SettingsPage QR pairing", () => {
     expect(
       await screen.findByText("https://fallback.example.test/#pair=482913")
     ).toBeInTheDocument();
+    const pre = document.querySelector("pre.qr-payload");
+    expect(pre).not.toBeNull();
+    expect(pre?.textContent).toContain('"pin": "482913"');
+  });
+
+  it("disables Hub URL and PIN generation for LAN clients receiving 403", async () => {
+    mockSettingsBase();
+    vi.mocked(api.listPairedDevices).mockRejectedValue(
+      new Error("This action is allowed only from the host PC loopback interface.")
+    );
+
+    render(<SettingsPage />);
+
+    const hubInput = (await screen.findByLabelText(/Hub URL for QR/i)) as HTMLInputElement;
+    await waitFor(() => {
+      expect(hubInput).toBeDisabled();
+    });
+    expect(screen.getByRole("button", { name: /Generate pairing PIN/i })).toBeDisabled();
+  });
+
+  it("does not show Copied! when navigator.clipboard is unavailable", async () => {
+    const expiresAt = new Date(Date.now() + 300_000).toISOString();
+    mockSettingsBase({ includePublicUrl: true, publicUrl: "https://hub.example.test" });
+    vi.mocked(api.createPairingPin).mockResolvedValue({
+      pin: "482913",
+      expires_at: expiresAt,
+      pair_url: "https://hub.example.test/#pair=482913",
+      qr_payload: {
+        hub_url: "https://hub.example.test",
+        pin: "482913",
+        expires_at: expiresAt,
+      },
+    });
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: undefined,
+    });
+
+    render(<SettingsPage />);
+    fireEvent.click(await screen.findByRole("button", { name: /Generate pairing PIN/i }));
+    const copyButton = await screen.findByRole("button", { name: /Copy link/i });
+    fireEvent.click(copyButton);
+
+    await waitFor(() => {
+      expect(screen.queryByRole("button", { name: "Copied!" })).not.toBeInTheDocument();
+    });
+    expect(screen.getByRole("button", { name: /Copy link/i })).toBeInTheDocument();
+  });
+
+  it("preserves a cleared Hub URL across reloads once the user edits it", async () => {
+    mockSettingsBase({ includePublicUrl: true, publicUrl: "https://hub.example.test" });
+    vi.mocked(api.runSync).mockResolvedValue({
+      sync: {
+        status: "completed",
+        synced_count: 0,
+        deleted_count: 0,
+        error: null,
+        mode: "incremental",
+      },
+      index: { indexed: 0, skipped: 0, failed: 0, clustered: 0 },
+      events_count: 0,
+    });
+
+    render(<SettingsPage />);
+
+    const hubInput = (await screen.findByLabelText(/Hub URL for QR/i)) as HTMLInputElement;
+    await waitFor(() => {
+      expect(hubInput.value).toBe("https://hub.example.test");
+    });
+
+    fireEvent.change(hubInput, { target: { value: "" } });
+    expect(hubInput.value).toBe("");
+
+    fireEvent.click(screen.getByRole("button", { name: /Sync now/i }));
+    await waitFor(() => {
+      expect(api.runSync).toHaveBeenCalledWith({ full: false });
+      expect(api.listPairedDevices).toHaveBeenCalledTimes(2);
+    });
+    expect(hubInput.value).toBe("");
+  });
+
+  it("surfaces an error when PIN generation fails", async () => {
+    mockSettingsBase({ includePublicUrl: true, publicUrl: "https://hub.example.test" });
+    vi.mocked(api.createPairingPin).mockRejectedValue(new Error("PIN backend failure"));
+
+    render(<SettingsPage />);
+    fireEvent.click(await screen.findByRole("button", { name: /Generate pairing PIN/i }));
+
+    expect(await screen.findByText("PIN backend failure")).toBeInTheDocument();
   });
 });
 
@@ -434,6 +525,86 @@ describe("App pairing gate deep links, scanner, and cache wipe", () => {
     });
     expect(await screen.findByRole("button", { name: /Scan QR code/i })).toBeInTheDocument();
   });
+
+  it("shows Install app inside top-nav-actions on beforeinstallprompt and keeps one nav landmark", async () => {
+    render(
+      <MemoryRouter initialEntries={["/"]}>
+        <App />
+      </MemoryRouter>
+    );
+
+    expect(await screen.findByText(/Pair this device/i)).toBeInTheDocument();
+    expect(screen.getAllByRole("navigation")).toHaveLength(1);
+
+    const promptSpy = vi.fn().mockResolvedValue(undefined);
+    const installEvent = new Event("beforeinstallprompt", { cancelable: true }) as Event & {
+      prompt: () => Promise<void>;
+    };
+    installEvent.prompt = promptSpy;
+    act(() => {
+      window.dispatchEvent(installEvent);
+    });
+
+    const actions = document.querySelector(".top-nav-actions") as HTMLElement;
+    expect(actions).not.toBeNull();
+    const installBtn = await within(actions).findByRole("button", { name: /Install app/i });
+    expect(installEvent.defaultPrevented).toBe(true);
+
+    fireEvent.click(installBtn);
+    await waitFor(() => {
+      expect(promptSpy).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  it("parses JSON QR payloads, updates device name, handles camera error, and cleans up on unmount", async () => {
+    mockUserAgent("Mozilla/5.0 (Linux; Android 14; Pixel 8)");
+    const { stopTrack } = installScannerMocks({
+      codes: [{ rawValue: '{"hub_url":"https://hub.example.test","pin":"654321"}' }],
+    });
+
+    const firstRender = render(
+      <MemoryRouter initialEntries={["/"]}>
+        <App />
+      </MemoryRouter>
+    );
+
+    expect(await screen.findByText(/Pair this device/i)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /Scan QR code/i }));
+
+    await waitFor(() => {
+      expect(stopTrack).toHaveBeenCalled();
+    });
+    expect((screen.getByLabelText(/6-digit pairing PIN/i) as HTMLInputElement).value).toBe("654321");
+    expect((screen.getByLabelText(/Device name/i) as HTMLInputElement).value).toBe("Android Phone");
+    expect(screen.getByRole("status")).toHaveTextContent(/Pairing PIN loaded from QR code/i);
+    firstRender.unmount();
+
+    const errorMocks = installScannerMocks();
+    errorMocks.getUserMedia.mockRejectedValueOnce(new Error("Camera permission denied"));
+    const secondRender = render(
+      <MemoryRouter initialEntries={["/"]}>
+        <App />
+      </MemoryRouter>
+    );
+    expect(await screen.findByText(/Pair this device/i)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /Scan QR code/i }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Camera permission denied");
+    secondRender.unmount();
+
+    const unmountMocks = installScannerMocks({ codes: [] });
+    const thirdRender = render(
+      <MemoryRouter initialEntries={["/"]}>
+        <App />
+      </MemoryRouter>
+    );
+    expect(await screen.findByText(/Pair this device/i)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /Scan QR code/i }));
+    await waitFor(() => {
+      expect(unmountMocks.getUserMedia).toHaveBeenCalled();
+    });
+    thirdRender.unmount();
+    expect(unmountMocks.stopTrack).toHaveBeenCalled();
+  });
 });
 
 describe("Lightbox swipe gestures", () => {
@@ -484,5 +655,40 @@ describe("Lightbox swipe gestures", () => {
 
     expect(onNavigate).toHaveBeenCalledWith("m-2");
     expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it("ignores swipe-down when scrolled, during multi-touch, or on diagonal drags", async () => {
+    const { onClose, onNavigate } = renderLightbox();
+    const stage = await getStage();
+    const dialogEl = document.querySelector(".lightbox-dialog") as HTMLElement;
+
+    Object.defineProperty(dialogEl, "scrollTop", {
+      configurable: true,
+      value: 120,
+      writable: true,
+    });
+    fireEvent.touchStart(stage, { touches: [{ clientX: 100, clientY: 100 }] });
+    fireEvent.touchEnd(stage, { changedTouches: [{ clientX: 100, clientY: 230 }], touches: [] });
+    expect(onClose).not.toHaveBeenCalled();
+
+    Object.defineProperty(dialogEl, "scrollTop", {
+      configurable: true,
+      value: 0,
+      writable: true,
+    });
+    fireEvent.touchStart(stage, {
+      touches: [
+        { clientX: 100, clientY: 100 },
+        { clientX: 160, clientY: 100 },
+      ],
+    });
+    fireEvent.touchEnd(stage, { changedTouches: [{ clientX: 100, clientY: 240 }], touches: [] });
+    expect(onClose).not.toHaveBeenCalled();
+
+    // Diagonal swipe where |dy| <= |dx| * 1.5 (dy=100, dx=80 => 100 <= 120)
+    fireEvent.touchStart(stage, { touches: [{ clientX: 100, clientY: 100 }] });
+    fireEvent.touchEnd(stage, { changedTouches: [{ clientX: 180, clientY: 200 }], touches: [] });
+    expect(onClose).not.toHaveBeenCalled();
+    expect(onNavigate).not.toHaveBeenCalled();
   });
 });

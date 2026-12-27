@@ -76,7 +76,8 @@ export function Lightbox({
   const [similarItems, setSimilarItems] = useState<api.SimilarMediaItem[]>([]);
   const [similarLoading, setSimilarLoading] = useState(false);
   const [similarError, setSimilarError] = useState<string | null>(null);
-  const touchStartRef = useRef<{ x: number; y: number } | null>(null);
+  const dialogRef = useRef<HTMLDivElement | null>(null);
+  const touchStartRef = useRef<{ x: number; y: number; scrollTop: number } | null>(null);
   const prefetchCacheRef = useRef<Map<string, Promise<api.MediaDetail>>>(new Map());
   const similarRequestIdRef = useRef(0);
 
@@ -215,18 +216,34 @@ export function Lightbox({
   }, [hasNavigation, navigate, onClose]);
 
   function handleTouchStart(event: ReactTouchEvent<HTMLDivElement>) {
+    if (event.touches.length !== 1) {
+      touchStartRef.current = null;
+      return;
+    }
     const touch = event.touches[0];
-    touchStartRef.current = touch ? { x: touch.clientX, y: touch.clientY } : null;
+    touchStartRef.current = touch
+      ? { x: touch.clientX, y: touch.clientY, scrollTop: dialogRef.current?.scrollTop ?? 0 }
+      : null;
   }
 
   function handleTouchEnd(event: ReactTouchEvent<HTMLDivElement>) {
+    if (event.touches.length > 0) {
+      touchStartRef.current = null;
+      return;
+    }
     const start = touchStartRef.current;
     touchStartRef.current = null;
     const touch = event.changedTouches[0];
     if (!start || !touch) return;
     const dx = touch.clientX - start.x;
     const dy = touch.clientY - start.y;
-    if (dy >= 90 && Math.abs(dy) > Math.abs(dx) * 1.5) {
+    const currentScrollTop = dialogRef.current?.scrollTop ?? 0;
+    if (
+      dy >= 90 &&
+      Math.abs(dy) > Math.abs(dx) * 1.5 &&
+      start.scrollTop <= 0 &&
+      currentScrollTop <= 0
+    ) {
       onClose();
     } else if (Math.abs(dx) >= 50 && Math.abs(dx) > Math.abs(dy)) {
       navigate(dx < 0 ? 1 : -1);
@@ -340,7 +357,7 @@ export function Lightbox({
 
   return (
     <div className="lightbox-backdrop" role="dialog" aria-modal="true" onClick={onClose}>
-      <div className="lightbox-dialog" onClick={(e) => e.stopPropagation()}>
+      <div ref={dialogRef} className="lightbox-dialog" onClick={(e) => e.stopPropagation()}>
         <div className="row lightbox-header" style={{ justifyContent: "space-between" }}>
           <div className="row lightbox-header-info">
             <strong>{detail?.filename ?? mediaUid}</strong>
