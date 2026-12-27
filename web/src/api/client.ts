@@ -316,6 +316,7 @@ export interface PairingSession {
 export interface PairingPinResponse {
   pin: string;
   expires_at: string;
+  pair_url?: string;
   qr_payload: {
     hub_url: string;
     pin: string;
@@ -784,7 +785,10 @@ export function logoutPairing(): Promise<{ logged_out: boolean; revoked_device_i
   );
 }
 
-export function listPairedDevices(): Promise<{ devices: PairedDevice[] }> {
+export function listPairedDevices(): Promise<{
+  devices: PairedDevice[];
+  public_url?: string | null;
+}> {
   return requestJson(`/pairing/devices`);
 }
 
