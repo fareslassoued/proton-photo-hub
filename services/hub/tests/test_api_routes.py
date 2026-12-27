@@ -496,3 +496,64 @@ async def test_missing_cluster_merge_returns_404_and_spa_sets_no_cache_on_index(
             assert asset_res.headers.get("cache-control") != "no-cache"
     finally:
         ctx.close()
+
+
+@pytest.mark.asyncio
+async def test_spa_static_asset_mime_types_and_cache_headers(tmp_path: Path) -> None:
+    photos = tmp_path / "photos"
+    photos.mkdir()
+    web_dist = tmp_path / "dist"
+    assets_dir = web_dist / "assets"
+    assets_dir.mkdir(parents=True)
+    (web_dist / "index.html").write_text("<html><body>hub</body></html>", encoding="utf-8")
+    (web_dist / "sw.js").write_text(
+        "self.addEventListener('fetch', () => {});", encoding="utf-8"
+    )
+    (web_dist / "manifest.webmanifest").write_text(
+        '{"name": "Proton Photo Hub", "start_url": "/"}', encoding="utf-8"
+    )
+    (assets_dir / "app-abc123.js").write_text("console.log('ok');", encoding="utf-8")
+
+    settings = HubSettings(
+        _env_file=None,
+        data_dir=tmp_path / "data",
+        source_mode="local_folder",
+        local_folder_path=photos,
+        ml_backend="stub",
+    )
+    ctx = HubContext.from_settings(settings)
+    app = create_app(ctx, web_dist_dir=web_dist, start_scheduler=False)
+    try:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app, client=("127.0.0.1", 51030)),
+            base_url="http://127.0.0.1:8787",
+        ) as client:
+            index_res = await client.get("/")
+            assert index_res.status_code == 200
+            assert index_res.headers["content-type"].startswith("text/html")
+            assert index_res.headers["cache-control"] == "no-cache"
+
+            sw_res = await client.get("/sw.js")
+            assert sw_res.status_code == 200
+            assert sw_res.headers["content-type"].startswith("application/javascript")
+            assert sw_res.headers["cache-control"] == "no-cache"
+
+            manifest_res = await client.get("/manifest.webmanifest")
+            assert manifest_res.status_code == 200
+            assert manifest_res.headers["content-type"].startswith(
+                "application/manifest+json"
+            )
+            assert manifest_res.headers["cache-control"] == "no-cache"
+
+            asset_res = await client.get("/assets/app-abc123.js")
+            assert asset_res.status_code == 200
+            assert asset_res.headers["content-type"].split(";")[0] in {
+                "application/javascript",
+                "text/javascript",
+            }
+            assert (
+                asset_res.headers["cache-control"]
+                == "public, max-age=31536000, immutable"
+            )
+    finally:
+        ctx.close()

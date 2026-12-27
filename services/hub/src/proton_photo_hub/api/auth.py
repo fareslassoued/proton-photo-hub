@@ -50,6 +50,42 @@ def _extract_host_without_port(raw_host: str) -> str:
     return cleaned
 
 
+def is_trusted_proxy_request(request: Request) -> bool:
+    client_host = request.client.host if request.client else None
+    if not is_loopback_peer(client_host):
+        return False
+    host_header = request.headers.get("host")
+    if not host_header:
+        return False
+    hostname = _extract_host_without_port(host_header)
+    if not hostname or hostname in ALLOWED_LOOPBACK_HOSTS:
+        return False
+    settings = request.app.state.context.settings
+    return hostname in settings.trusted_proxy_host_set
+
+
+def is_direct_loopback_request(request: Request) -> bool:
+    client_host = request.client.host if request.client else None
+    return is_loopback_peer(client_host) and not is_trusted_proxy_request(request)
+
+
+def get_rate_limit_client_ip(request: Request) -> str:
+    client_host = request.client.host if request.client else None
+    fallback = client_host or "unknown"
+    if not is_trusted_proxy_request(request):
+        return fallback
+    forwarded_for = request.headers.get("x-forwarded-for", "")
+    for entry in reversed(forwarded_for.split(",")):
+        candidate = entry.strip()
+        if not candidate:
+            continue
+        try:
+            return str(ipaddress.ip_address(candidate))
+        except ValueError:
+            continue
+    return fallback
+
+
 def is_https_request(request: Request) -> bool:
     if request.url.scheme == "https":
         return True
@@ -267,8 +303,7 @@ def validate_cookie_csrf(request: Request) -> None:
 
 
 def require_loopback_only(request: Request) -> None:
-    client_host = request.client.host if request.client else None
-    if not is_loopback_peer(client_host):
+    if not is_direct_loopback_request(request):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="This action is allowed only from the host PC loopback interface.",
@@ -277,8 +312,7 @@ def require_loopback_only(request: Request) -> None:
 
 
 def _verify_hub_access(request: Request) -> None:
-    client_host = request.client.host if request.client else None
-    if is_loopback_peer(client_host):
+    if is_direct_loopback_request(request):
         validate_loopback_headers(request)
         return
     token, source = extract_token_with_source(request)

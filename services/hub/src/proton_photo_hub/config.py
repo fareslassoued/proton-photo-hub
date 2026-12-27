@@ -4,9 +4,26 @@ from __future__ import annotations
 
 from pathlib import Path
 from typing import Literal
+from urllib.parse import urlsplit
 
-from pydantic import Field
+from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+_LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
+
+
+def _normalize_host_entry(raw: str) -> str:
+    cleaned = raw.strip().lower()
+    if not cleaned:
+        return ""
+    if cleaned.startswith("["):
+        end = cleaned.find("]")
+        if end != -1:
+            return cleaned[1:end]
+        return cleaned
+    if cleaned.count(":") == 1:
+        return cleaned.split(":", 1)[0]
+    return cleaned
 
 
 class HubSettings(BaseSettings):
@@ -50,7 +67,39 @@ class HubSettings(BaseSettings):
 
     host: str = "127.0.0.1"
     port: int = Field(default=8787, ge=1, le=65535)
+    public_url: str | None = None
+    trusted_proxy_hosts: str = ""
     pairing_pin_ttl_seconds: int = Field(default=300, ge=30)
+
+    @field_validator("public_url", mode="before")
+    @classmethod
+    def _normalize_public_url(cls, value: object) -> object:
+        if value is None:
+            return None
+        if not isinstance(value, str):
+            return value
+        cleaned = value.strip()
+        if not cleaned:
+            return None
+        parsed = urlsplit(cleaned)
+        if parsed.scheme.lower() not in {"http", "https"} or not parsed.hostname:
+            raise ValueError("HUB_PUBLIC_URL must be an http(s) URL with a hostname")
+        if parsed.query or parsed.fragment:
+            raise ValueError("HUB_PUBLIC_URL must not include a query string or fragment")
+        return cleaned.rstrip("/")
+
+    @property
+    def trusted_proxy_host_set(self) -> frozenset[str]:
+        hosts: set[str] = set()
+        for entry in self.trusted_proxy_hosts.split(","):
+            host = _normalize_host_entry(entry)
+            if host:
+                hosts.add(host)
+        if self.public_url:
+            public_host = (urlsplit(self.public_url).hostname or "").strip().lower()
+            if public_host:
+                hosts.add(public_host)
+        return frozenset(hosts - _LOOPBACK_HOSTS)
 
     @property
     def db_path(self) -> Path:
