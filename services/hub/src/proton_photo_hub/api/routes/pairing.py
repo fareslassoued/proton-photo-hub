@@ -16,6 +16,7 @@ from proton_photo_hub.api.auth import (
 )
 from proton_photo_hub.api.context import get_hub_context
 from proton_photo_hub.api.schemas import CreatePinRequest, ExchangePinRequest
+from proton_photo_hub.config import normalize_public_url
 from proton_photo_hub.db.models import PairedDeviceRecord
 
 router = APIRouter(tags=["pairing"])
@@ -37,13 +38,18 @@ def create_pairing_pin(
     request: Request, payload: CreatePinRequest | None = None
 ) -> dict[str, object]:
     ctx = get_hub_context(request)
-    explicit_url = (
-        payload.hub_url.strip() if payload and payload.hub_url and payload.hub_url.strip() else None
-    )
+    explicit_url: str | None = None
+    if payload and payload.hub_url and payload.hub_url.strip():
+        try:
+            explicit_url = normalize_public_url(payload.hub_url)
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail=str(exc),
+            ) from exc
     hub_url = (
-        (explicit_url or ctx.settings.public_url or str(request.base_url).rstrip("/"))
-        .rstrip("/")
-    )
+        explicit_url or ctx.settings.public_url or str(request.base_url).rstrip("/")
+    ).rstrip("/")
     issued = ctx.pairing.create_pin(hub_url=hub_url)
     return {
         "pin": issued.pin,
@@ -110,10 +116,18 @@ def pairing_session(request: Request) -> dict[str, object]:
 @router.post("/pairing/logout")
 def pairing_logout(request: Request, response: Response) -> dict[str, object]:
     direct_loopback = is_direct_loopback_request(request)
+    if direct_loopback:
+        validate_loopback_headers(request)
     token, source = extract_token_with_source(request)
     if not direct_loopback and source == "cookie":
         validate_cookie_csrf(request)
-    response.delete_cookie(PAIRING_COOKIE_NAME, path="/")
+    response.delete_cookie(
+        PAIRING_COOKIE_NAME,
+        path="/",
+        httponly=True,
+        samesite="lax",
+        secure=is_https_request(request),
+    )
     revoked_device_id: int | None = None
     if not direct_loopback and token:
         pairing = get_hub_context(request).pairing

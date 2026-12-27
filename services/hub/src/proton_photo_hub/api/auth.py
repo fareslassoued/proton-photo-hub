@@ -16,12 +16,19 @@ from urllib.parse import urlparse, urlsplit
 
 from fastapi import HTTPException, Request, status
 
+from proton_photo_hub.config import is_loopback_hostname, parse_authority_host
 from proton_photo_hub.db import Database
 from proton_photo_hub.db.models import PairedDeviceRecord
 from proton_photo_hub.db.repositories import PairingRepository
 
 ALLOWED_LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
 PAIRING_COOKIE_NAME = "pph_pairing_token"
+_PROXY_FORWARDING_HEADERS = (
+    "x-forwarded-for",
+    "x-forwarded-proto",
+    "x-forwarded-host",
+    "forwarded",
+)
 
 
 def hash_secret(value: str) -> str:
@@ -38,27 +45,22 @@ def is_loopback_peer(client_host: str | None) -> bool:
         return False
 
 
-def _extract_host_without_port(raw_host: str) -> str:
-    cleaned = raw_host.strip().lower()
-    if cleaned.startswith("["):
-        end = cleaned.find("]")
-        if end != -1:
-            return cleaned[1:end]
-        return cleaned
-    if cleaned.count(":") == 1:
-        return cleaned.split(":", 1)[0]
-    return cleaned
+def _single_host_header(request: Request) -> str | None:
+    headers = request.headers.getlist("host")
+    if len(headers) != 1:
+        return None
+    return headers[0]
 
 
 def is_trusted_proxy_request(request: Request) -> bool:
     client_host = request.client.host if request.client else None
     if not is_loopback_peer(client_host):
         return False
-    host_header = request.headers.get("host")
-    if not host_header:
+    raw_host = _single_host_header(request)
+    if not raw_host:
         return False
-    hostname = _extract_host_without_port(host_header)
-    if not hostname or hostname in ALLOWED_LOOPBACK_HOSTS:
+    hostname = parse_authority_host(raw_host)
+    if not hostname or is_loopback_hostname(hostname):
         return False
     settings = request.app.state.context.settings
     return hostname in settings.trusted_proxy_host_set
@@ -74,35 +76,56 @@ def get_rate_limit_client_ip(request: Request) -> str:
     fallback = client_host or "unknown"
     if not is_trusted_proxy_request(request):
         return fallback
-    forwarded_for = request.headers.get("x-forwarded-for", "")
-    for entry in reversed(forwarded_for.split(",")):
-        candidate = entry.strip()
-        if not candidate:
-            continue
-        try:
-            return str(ipaddress.ip_address(candidate))
-        except ValueError:
-            continue
-    return fallback
+    entries = [
+        part.strip()
+        for hdr in request.headers.getlist("x-forwarded-for")
+        for part in hdr.split(",")
+        if part.strip()
+    ]
+    if not entries:
+        return fallback
+    try:
+        return str(ipaddress.ip_address(entries[-1]))
+    except ValueError:
+        return fallback
 
 
 def is_https_request(request: Request) -> bool:
     if request.url.scheme == "https":
         return True
-    forwarded = request.headers.get("x-forwarded-proto", "")
-    return forwarded.split(",", 1)[0].strip().lower() == "https"
+    protos = [
+        part.strip().lower()
+        for hdr in request.headers.getlist("x-forwarded-proto")
+        for part in hdr.split(",")
+        if part.strip()
+    ]
+    return bool(protos) and protos[-1] == "https"
 
 
 def validate_loopback_headers(request: Request) -> None:
-    """Guard loopback auto-trust against browser DNS-rebinding and cross-site attacks."""
-    host_header = request.headers.get("host")
-    if host_header:
-        hostname = _extract_host_without_port(host_header)
-        if hostname not in ALLOWED_LOOPBACK_HOSTS:
+    """Guard loopback auto-trust against browser DNS-rebinding, proxy misconfig, and CSRF."""
+    host_headers = request.headers.getlist("host")
+    if len(host_headers) > 1:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Multiple Host headers are not allowed on loopback endpoints.",
+        )
+    if host_headers:
+        hostname = parse_authority_host(host_headers[0])
+        if not hostname or hostname not in ALLOWED_LOOPBACK_HOSTS:
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="Disallowed Host header for loopback access.",
             )
+    if any(
+        value.strip()
+        for hdr in _PROXY_FORWARDING_HEADERS
+        for value in request.headers.getlist(hdr)
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Forwarded requests must use a configured trusted proxy host.",
+        )
     origin_header = request.headers.get("origin")
     if origin_header:
         parsed_origin = urlparse(origin_header)
@@ -275,15 +298,21 @@ def validate_cookie_csrf(request: Request) -> None:
         )
     if not origin_header:
         return
+    host_headers = request.headers.getlist("host")
+    if len(host_headers) > 1:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Multiple Host headers are not allowed for cookie-authenticated requests.",
+        )
     try:
         parsed_origin = urlparse(origin_header)
         origin_scheme = (parsed_origin.scheme or "").lower()
-        origin_host = (parsed_origin.hostname or "").lower()
+        origin_host = parse_authority_host(parsed_origin.hostname or "") or ""
         origin_port = _effective_port(origin_scheme, parsed_origin.port)
-        raw_host = request.headers.get("host") or request.url.netloc
+        raw_host = host_headers[0] if host_headers else request.url.netloc
+        req_host = parse_authority_host(raw_host) or ""
         parsed_host = urlsplit(f"//{raw_host}")
         req_scheme = "https" if is_https_request(request) else (request.url.scheme or "http").lower()
-        req_host = (parsed_host.hostname or "").lower()
         req_port = _effective_port(req_scheme, parsed_host.port)
     except ValueError as exc:
         raise HTTPException(
@@ -292,6 +321,7 @@ def validate_cookie_csrf(request: Request) -> None:
         ) from exc
     if (
         not origin_host
+        or not req_host
         or origin_scheme != req_scheme
         or origin_host != req_host
         or origin_port != req_port

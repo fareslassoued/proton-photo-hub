@@ -29,10 +29,11 @@ services:
       HUB_INDEX_BATCH_SIZE: ${HUB_INDEX_BATCH_SIZE:-8}
       # Optional for local-folder mode (mount a folder read-only and set paths):
       # HUB_LOCAL_FOLDER_PATH: /sample-photos
-      # Optional public HTTPS URL / trusted loopback proxy Host hostnames
-      # (e.g. `tailscale serve` pointing at host loopback):
+      # Optional public HTTPS URL (its hostname is automatically trusted when
+      # proxied over loopback by e.g. `tailscale serve`). Set
+      # HUB_TRUSTED_PROXY_HOSTS only for extra proxy Host hostnames:
       # HUB_PUBLIC_URL: https://hub.example.ts.net
-      # HUB_TRUSTED_PROXY_HOSTS: hub.example.ts.net
+      # HUB_TRUSTED_PROXY_HOSTS: other.example.ts.net
       # Add any other HUB_* settings from .env.example here or via an env_file.
       # CONNECTOR_SESSION_KEY: change-me-to-a-long-random-secret
     volumes:
@@ -47,8 +48,8 @@ services:
     # For direct Pairing Token access over Tailscale's WireGuard tunnel or a
     # trusted LAN, bind to your Tailscale IP or 0.0.0.0 firewalled to tailscale0
     # / trusted LAN (never expose to the public internet). For HTTPS through a
-    # localhost proxy such as `tailscale serve`, set HUB_PUBLIC_URL and
-    # HUB_TRUSTED_PROXY_HOSTS; see docs/deployment.md.
+    # localhost proxy such as `tailscale serve`, set HUB_PUBLIC_URL (and
+    # HUB_TRUSTED_PROXY_HOSTS only for additional hostnames); see docs/deployment.md.
     # ports:
     #   - "<tailscale-ip>:8787:8787"
     #   # or (with host firewall restricting port 8787 to lo and tailscale0):

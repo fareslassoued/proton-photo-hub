@@ -144,6 +144,11 @@ def test_public_url_normalization(
         "https://hub.example.ts.net/#fragment",
         "https://hub.example.ts.net/path?foo=bar",
         "https://hub.example.ts.net/path#fragment",
+        "https://hub.example.ts.net?",
+        "https://hub.example.ts.net/#",
+        "https://user:pass@hub.example.ts.net",
+        "https://hub.example.ts.net:99999",
+        "https://hub.example.ts.net:abc",
     ],
 )
 def test_public_url_rejects_invalid_values(monkeypatch: pytest.MonkeyPatch, raw: str) -> None:
@@ -188,7 +193,10 @@ def test_trusted_proxy_host_set_excludes_loopback_literals() -> None:
     settings = HubSettings(
         _env_file=None,
         public_url="http://localhost:8787",
-        trusted_proxy_hosts="localhost,127.0.0.1,::1,[::1]:8787",
+        trusted_proxy_hosts=(
+            "localhost,127.0.0.1,127.0.0.2,::1,[::1]:8787,[0:0:0:0:0:0:0:1]:8787,"
+            "hub.example.ts.net:443@evil.example,[::1]evil,[2001:0db8::10]:8787"
+        ),
     )
 
-    assert settings.trusted_proxy_host_set == frozenset()
+    assert settings.trusted_proxy_host_set == frozenset({"2001:db8::10"})

@@ -420,7 +420,6 @@ async def test_trusted_proxy_downgrades_loopback_to_pairing_token_auth(tmp_path:
     ctx = _make_context(
         tmp_path,
         public_url="https://hub.example.ts.net",
-        trusted_proxy_hosts="hub.example.ts.net",
     )
     app = create_app(ctx, start_scheduler=False)
     try:
@@ -431,7 +430,7 @@ async def test_trusted_proxy_downgrades_loopback_to_pairing_token_auth(tmp_path:
             ) as local_admin,
             httpx.AsyncClient(
                 transport=httpx.ASGITransport(app=app, client=("127.0.0.1", 50041)),
-                base_url="https://hub.example.ts.net",
+                base_url="http://hub.example.ts.net",
                 headers={"X-Forwarded-Proto": "https"},
             ) as proxy_browser,
             httpx.AsyncClient(
@@ -465,6 +464,30 @@ async def test_trusted_proxy_downgrades_loopback_to_pairing_token_auth(tmp_path:
             assert bad_host.status_code == 403
             assert bad_host.json()["detail"] == "Disallowed Host header for loopback access."
 
+            # Malformed authority Host with userinfo must fail closed with 403.
+            userinfo_host = await local_unconfigured_host.get(
+                "/api/v1/media",
+                headers={"Host": "hub.example.ts.net:443@evil.example"},
+            )
+            assert userinfo_host.status_code == 403
+
+            # Forwarding headers on a loopback Host must fail closed (prevent misconfigured proxy bypass).
+            for fwd_headers in (
+                {"X-Forwarded-For": "203.0.113.10"},
+                {"X-Forwarded-Proto": "https"},
+                {"X-Forwarded-Host": "hub.example.ts.net"},
+                {"Forwarded": "for=203.0.113.10"},
+            ):
+                fwd_res = await local_unconfigured_host.get("/api/v1/media", headers=fwd_headers)
+                assert fwd_res.status_code == 403
+
+            # Loopback DNS-rebinding check also protects /pairing/logout.
+            logout_bad_host = await local_unconfigured_host.post(
+                "/api/v1/pairing/logout",
+                headers={"Host": "evil.example"},
+            )
+            assert logout_bad_host.status_code == 403
+
             # Loopback device listing exposes public_url; pin defaults to public_url.
             devices_res = await local_admin.get("/api/v1/pairing/devices")
             assert devices_res.status_code == 200
@@ -491,7 +514,14 @@ async def test_trusted_proxy_downgrades_loopback_to_pairing_token_auth(tmp_path:
             )
             assert explicit_body["qr_payload"]["hub_url"] == "https://custom.example.ts.net"
 
-            # PIN exchange behind trusted proxy sets Secure; HttpOnly; SameSite=Lax cookie.
+            invalid_pin_url = await local_admin.post(
+                "/api/v1/pairing/pins",
+                json={"hub_url": "https://hub.example.ts.net/?foo=bar"},
+            )
+            assert invalid_pin_url.status_code == 422
+
+            # PIN exchange behind trusted proxy over HTTP + X-Forwarded-Proto: https
+            # sets Secure; HttpOnly; SameSite=Lax cookie.
             exch = await proxy_browser.post(
                 "/api/v1/pairing/exchange",
                 json={"pin": pin, "device_name": "Living Room TV"},
@@ -504,8 +534,13 @@ async def test_trusted_proxy_downgrades_loopback_to_pairing_token_auth(tmp_path:
             token = exch.json()["token"]
             device_id = exch.json()["device"]["id"]
             assert proxy_browser.cookies.get(PAIRING_COOKIE_NAME) == token
+            # httpx won't resend a Secure cookie over http:// transport; pass it explicitly
+            # to keep exercising the real http:// + X-Forwarded-Proto: https proxy hop.
+            cookie_hdr = {"Cookie": f"{PAIRING_COOKIE_NAME}={token}"}
 
-            paired_session = await proxy_browser.get("/api/v1/pairing/session")
+            paired_session = await proxy_browser.get(
+                "/api/v1/pairing/session", headers=cookie_hdr
+            )
             assert paired_session.status_code == 200
             paired_session_body = paired_session.json()
             assert paired_session_body["authenticated"] is True
@@ -522,38 +557,52 @@ async def test_trusted_proxy_downgrades_loopback_to_pairing_token_auth(tmp_path:
                 ("POST", "/api/v1/pairing/pins"),
                 ("POST", "/api/v1/sync/run"),
             ):
-                cookie_res = await proxy_browser.request(method, path)
+                cookie_res = await proxy_browser.request(method, path, headers=cookie_hdr)
                 assert cookie_res.status_code == 403
                 bearer_res = await proxy_browser.request(method, path, headers=bearer)
                 assert bearer_res.status_code == 403
 
             # Cookie mutations enforce the public HTTPS origin (scheme + Host + port).
-            for headers in (
-                {"Origin": "http://hub.example.ts.net"},
-                {"Origin": "https://evil.example"},
-                {"Origin": "https://hub.example.ts.net:8443"},
+            for origin in (
+                "http://hub.example.ts.net",
+                "https://evil.example",
+                "https://hub.example.ts.net:8443",
             ):
-                csrf_res = await proxy_browser.post("/api/v1/events/refresh", headers=headers)
+                csrf_res = await proxy_browser.post(
+                    "/api/v1/events/refresh",
+                    headers={**cookie_hdr, "Origin": origin},
+                )
                 assert csrf_res.status_code == 403
             good_origin = await proxy_browser.post(
                 "/api/v1/events/refresh",
-                headers={"Origin": "https://hub.example.ts.net"},
+                headers={**cookie_hdr, "Origin": "https://hub.example.ts.net"},
             )
             assert good_origin.status_code == 200
 
-            # Logout over trusted proxy clears the cookie and revokes the device immediately.
-            logout = await proxy_browser.post("/api/v1/pairing/logout")
+            # Logout over trusted proxy enforces CSRF, clears cookie with Secure, and revokes device.
+            bad_logout_csrf = await proxy_browser.post(
+                "/api/v1/pairing/logout",
+                headers={**cookie_hdr, "Origin": "https://evil.example"},
+            )
+            assert bad_logout_csrf.status_code == 403
+
+            logout = await proxy_browser.post("/api/v1/pairing/logout", headers=cookie_hdr)
             assert logout.status_code == 200
             assert logout.json() == {
                 "logged_out": True,
                 "revoked_device_id": device_id,
             }
             clear_header = logout.headers.get("set-cookie", "")
+            clear_parts = _cookie_parts(clear_header)
             assert PAIRING_COOKIE_NAME in clear_header
+            assert "secure" in clear_parts
+            assert "httponly" in clear_parts
+            assert "samesite=lax" in clear_parts
             assert "max-age=0" in clear_header.lower() or "expires=" in clear_header.lower()
-            assert PAIRING_COOKIE_NAME not in proxy_browser.cookies
-            assert (await proxy_browser.get("/api/v1/media")).status_code == 401
-            assert (await proxy_browser.get("/api/v1/pairing/session")).json() == {
+            assert (await proxy_browser.get("/api/v1/media", headers=cookie_hdr)).status_code == 401
+            assert (
+                await proxy_browser.get("/api/v1/pairing/session", headers=cookie_hdr)
+            ).json() == {
                 "authenticated": False,
                 "mode": "unauthenticated",
                 "device": None,
@@ -594,5 +643,55 @@ async def test_trusted_proxy_rate_limit_uses_rightmost_forwarded_ip(tmp_path: Pa
                 headers={"X-Forwarded-For": "198.51.100.200, 203.0.113.51"},
             )
             assert other_rightmost.status_code == 401
+
+            # Duplicate X-Forwarded-For headers must inspect the rightmost header value.
+            dup_statuses = []
+            for idx in range(6):
+                res = await proxy.post(
+                    "/api/v1/pairing/exchange",
+                    json={"pin": f"10000{idx}", "device_name": "Phone"},
+                    headers=[
+                        ("X-Forwarded-For", f"198.51.100.{idx + 10}"),
+                        ("X-Forwarded-For", "203.0.113.52"),
+                    ],
+                )
+                dup_statuses.append(res.status_code)
+            assert dup_statuses == [401, 401, 401, 401, 401, 429]
+
+            # Invalid rightmost X-Forwarded-For entry must fall back to socket peer, not walk left.
+            fallback_statuses = []
+            for idx in range(6):
+                res = await proxy.post(
+                    "/api/v1/pairing/exchange",
+                    json={"pin": f"20000{idx}", "device_name": "Phone"},
+                    headers={"X-Forwarded-For": f"198.51.100.{idx + 30}, unknown"},
+                )
+                fallback_statuses.append(res.status_code)
+            assert fallback_statuses == [401, 401, 401, 401, 401, 429]
+    finally:
+        ctx.close()
+
+
+@pytest.mark.asyncio
+async def test_non_loopback_peer_ignores_spoofed_xff_for_rate_limit(tmp_path: Path) -> None:
+    ctx = _make_context(
+        tmp_path,
+        public_url="https://hub.example.ts.net",
+    )
+    app = create_app(ctx, start_scheduler=False)
+    try:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app, client=("192.0.2.44", 50060)),
+            base_url="http://192.0.2.10:8787",
+        ) as lan:
+            statuses = []
+            for idx in range(6):
+                res = await lan.post(
+                    "/api/v1/pairing/exchange",
+                    json={"pin": f"30000{idx}", "device_name": "LAN"},
+                    headers={"X-Forwarded-For": f"198.51.100.{idx + 1}"},
+                )
+                statuses.append(res.status_code)
+            assert statuses == [401, 401, 401, 401, 401, 429]
     finally:
         ctx.close()
