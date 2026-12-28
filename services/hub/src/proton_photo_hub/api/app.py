@@ -67,6 +67,23 @@ def create_app(
                 if candidate.is_relative_to(resolved_dist) and candidate.is_file():
                     if candidate == index_html:
                         return FileResponse(index_html, headers={"Cache-Control": "no-cache"})
+                    if candidate == resolved_dist / "sw.js":
+                        return FileResponse(
+                            candidate,
+                            media_type="application/javascript",
+                            headers={"Cache-Control": "no-cache"},
+                        )
+                    if candidate == resolved_dist / "manifest.webmanifest":
+                        return FileResponse(
+                            candidate,
+                            media_type="application/manifest+json",
+                            headers={"Cache-Control": "no-cache"},
+                        )
+                    if candidate.is_relative_to(resolved_dist / "assets"):
+                        return FileResponse(
+                            candidate,
+                            headers={"Cache-Control": "public, max-age=31536000, immutable"},
+                        )
                     return FileResponse(candidate)
             return FileResponse(index_html, headers={"Cache-Control": "no-cache"})
 

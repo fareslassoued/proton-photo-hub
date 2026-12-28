@@ -55,7 +55,7 @@ Read-only Proton Drive sync, local semantic & face search on your own hardware, 
     </td>
     <td width="50%" valign="top">
       <h3>Secure LAN &amp; Tailnet Pairing</h3>
-      <p>6-digit single-use PIN/QR pairing issues an <code>HttpOnly; SameSite=Lax</code> cookie for browsers (or <code>Authorization: Bearer</code> for API clients) with CSRF checks, no query tokens, and instant revoke.</p>
+      <p>6-digit single-use PIN/QR pairing issues an <code>HttpOnly; SameSite=Lax</code> cookie for browsers (or <code>Authorization: Bearer</code> for API clients) with CSRF checks, no query tokens, and instant revoke. Installable smartphone PWA with SVG QR pairing and HTTPS via <code>HUB_PUBLIC_URL</code> + <code>tailscale serve</code>.</p>
     </td>
   </tr>
 </table>
@@ -202,9 +202,9 @@ Review those upstream terms before enabling `HUB_ML_BACKEND=real` or `HUB_OCR_EN
 
 ## LAN Device Pairing (Google TV & Smartphone Ready)
 
-- Host PC loopback requests (`127.0.0.1` / `::1`) work without login. Loopback detection uses only the direct socket peer; spoofed `X-Forwarded-For` / `Forwarded` headers are ignored, and loopback `Host`/`Origin`/`Sec-Fetch-Site` headers are validated against DNS-rebinding and cross-site access.
-- To accept paired devices on your trusted LAN or tailnet, bind with `--host 0.0.0.0` (or `HUB_HOST=0.0.0.0`) firewalled to `lo` and your trusted interface (such as `tailscale0`), or bind directly to your Tailscale IP. See [`docs/deployment.md`](docs/deployment.md) for why naive localhost proxying (e.g. `tailscale serve` to `127.0.0.1:8787`) conflicts with loopback/CSRF guards and what an HTTPS reverse proxy must configure.
-- Generate a short-lived 6-digit single-use PIN and QR payload (default TTL 300 seconds) in **Settings → Generate pairing PIN**.
+- Host PC loopback requests (`127.0.0.1` / `::1`) work without login. Loopback detection uses only the direct socket peer; spoofed `X-Forwarded-For` / `Forwarded` headers are ignored, and loopback `Host`/`Origin`/`Sec-Fetch-Site` headers are validated against DNS-rebinding and cross-site access. A loopback connection carrying a configured trusted-proxy `Host` (`HUB_PUBLIC_URL` / `HUB_TRUSTED_PROXY_HOSTS`) is downgraded to remote Pairing Token auth.
+- To accept paired devices on your trusted LAN or tailnet, bind with `--host 0.0.0.0` (or `HUB_HOST=0.0.0.0`) firewalled to `lo` and your trusted interface (such as `tailscale0`), or bind directly to your Tailscale IP. For HTTPS, keep the hub on loopback and run `tailscale serve --bg 8787` with `HUB_PUBLIC_URL=https://hub.example.ts.net`: pairing cookies become `Secure`, loopback-only admin routes stay blocked behind the proxy, and the UI installs as a smartphone PWA. See [`docs/deployment.md`](docs/deployment.md) for reverse proxy requirements.
+- Generate a short-lived 6-digit single-use PIN and SVG QR pairing code (default TTL 300 seconds) in **Settings → Generate pairing PIN**; pairing links default to `HUB_PUBLIC_URL` when set.
 - Clients exchange the PIN via `POST /api/v1/pairing/exchange` with `{ "pin": "123456", "device_name": "Living Room TV" }`:
   - **Paired browsers:** the exchange sets an `HttpOnly; SameSite=Lax; Path=/` cookie (`pph_pairing_token`, with `Secure` set over HTTPS) and the web UI never stores the token in `localStorage` or URLs. Cookie-authenticated `POST`/`PATCH`/`DELETE` requests are protected by `Origin` and `Sec-Fetch-Site` CSRF checks.
   - **Non-browser API clients:** send `Authorization: Bearer <token>` using the `token` returned in the JSON exchange response. Pairing Tokens are never accepted in URL query parameters.
@@ -216,7 +216,7 @@ Review those upstream terms before enabling `HUB_ML_BACKEND=real` or `HUB_OCR_EN
 Pre-built deployment recipes live in [`docs/deployment.md`](docs/deployment.md):
 
 - Native Linux/WSL2 with `systemd --user` (and `loginctl enable-linger`) plus WSL2 CUDA notes and keyring/encrypted-file session storage.
-- Tailscale WireGuard/LAN binding (plus HTTPS reverse proxy requirements) and the pairing walkthrough for phones and TVs.
+- Tailscale WireGuard/LAN binding, `tailscale serve` HTTPS trusted-proxy recipe and reverse proxy requirements, and the pairing walkthrough for phones and TVs.
 - Docker Compose (CPU default, optional NVIDIA GPU build via `INSTALL_ML=true`) with headless encrypted session storage and SQLite backup/restore.
 - Security hardening checklist — never expose raw port `8787` to the public internet.
 

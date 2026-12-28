@@ -16,7 +16,8 @@ See also: [README.md](../README.md), [SECURITY.md](../SECURITY.md),
 > **Security first:** Never expose raw port `8787` to the public internet. Keep
 > the hub on host loopback (`127.0.0.1`), bind directly on a trusted private
 > LAN/tailnet interface (such as `tailscale0`), or front it with a compliant
-> non-loopback HTTPS reverse proxy. Do not enable `tailscale funnel` or router
+> HTTPS reverse proxy (including a configured trusted loopback proxy such as
+> `tailscale serve`). Do not enable `tailscale funnel` or router
 > port-forwarding for the hub.
 
 ## 1. Native Linux / WSL2 with `systemd --user`
@@ -185,28 +186,82 @@ sudo ufw allow in on tailscale0 to any port 8787 proto tcp
 sudo ufw deny 8787/tcp
 ```
 
+### HTTPS with `tailscale serve` (trusted loopback proxy)
+
+To get HTTPS pairing cookies and an installable PWA on your tailnet while the
+hub stays bound to host loopback (`HUB_HOST=127.0.0.1`, `HUB_PORT=8787`):
+
+1. Set the public URL in `.env` (use your tailnet MagicDNS name in place of
+   `hub.example.ts.net`):
+   ```bash
+   HUB_PUBLIC_URL=https://hub.example.ts.net
+   # Optional: extra comma-separated proxy Host hostnames trusted from loopback.
+   # The hostname from HUB_PUBLIC_URL is added automatically.
+   # HUB_TRUSTED_PROXY_HOSTS=
+   ```
+2. Restart the hub so it loads `.env`.
+3. Put `tailscale serve` in front of loopback:
+   ```bash
+   tailscale serve --bg 8787
+   tailscale serve status
+   curl -fsS https://hub.example.ts.net/api/v1/health
+   ```
+4. Open `https://hub.example.ts.net` on a paired phone or TV; **Settings →
+   Generate pairing PIN** now defaults pairing links/QR payloads to
+   `HUB_PUBLIC_URL`. Host administration still uses `http://127.0.0.1:8787`.
+
+`tailscale serve` connects to the hub from loopback with
+`Host: hub.example.ts.net` and `X-Forwarded-Proto: https`. Because that Host
+matches the configured trusted proxy host set, the hub downgrades the request
+from host-admin loopback to remote **Pairing Token** authentication:
+
+- Unauthenticated API/media requests return HTTP 401.
+- Loopback-only admin routes (`/api/v1/pairing/pins`,
+  `/api/v1/pairing/devices`, `/api/v1/sync/run`, etc.) return HTTP 403 even
+  with a valid paired cookie or Bearer token.
+- Cookie-authenticated mutations validate `Origin` against the preserved
+  `Host` and `X-Forwarded-Proto` (`https://hub.example.ts.net`), and the
+  pairing cookie is marked `Secure`.
+- Direct requests to `http://127.0.0.1:8787` with loopback `Host` headers keep
+  host admin access; loopback literals in `HUB_TRUSTED_PROXY_HOSTS` are
+  ignored, and unconfigured non-loopback `Host` headers still return HTTP 403.
+
+`tailscale serve` is tailnet-only by default; do **not** enable
+`tailscale funnel` to expose the hub to the public internet. In Docker,
+`tailscale serve` on the host only reaches the container over loopback when
+the container sees a loopback peer (for example with `network_mode: host`);
+otherwise use a non-loopback proxy path below.
+
 ### HTTPS Reverse Proxy Requirements
 
-Do **not** run `tailscale serve --bg 8787` (or a local Caddy/Nginx proxy)
-pointing at `http://127.0.0.1:8787` for remote Pairing Token access:
+If a reverse proxy connects to the hub from a **loopback** peer (for example
+`tailscale serve`, Caddy, or Nginx on the same host), it MUST be explicitly
+configured as a trusted proxy:
 
-- On native `systemd` (or Docker `network_mode: host`), a localhost proxy
-  connects from socket peer `127.0.0.1`, which triggers the hub's **loopback
-  admin branch** instead of Pairing Token auth: `GET` requests bypass pairing
-  (if `Host` is rewritten to `127.0.0.1`) or fail with HTTP 403 (`Disallowed
-  Host header`), while browser mutations fail with HTTP 403 due to `Origin`
-  mismatch.
-- Even behind Docker bridge NAT, `validate_cookie_csrf()` compares `Origin`
-  against `Host` (not `X-Forwarded-Host`), so rewriting `Host` to
-  `127.0.0.1:8787` causes every cookie-authenticated `POST`/`PATCH`/`DELETE`
-  to return HTTP 403.
-
-If you deploy an HTTPS reverse proxy in front of the hub, it MUST:
-
-1. Connect to the hub from a **non-loopback** peer IP (for example a separate
-   proxy host or container bridge IP, never `127.0.0.1` on host networking).
+1. Set `HUB_PUBLIC_URL` to the public HTTPS URL and/or list the exact proxy
+   `Host` hostname(s) in `HUB_TRUSTED_PROXY_HOSTS` (comma-separated). The
+   hostname from `HUB_PUBLIC_URL` is trusted automatically.
 2. Preserve the public `Host` header matching the browser's `Origin`.
 3. Send `X-Forwarded-Proto: https` so the hub emits `Secure` pairing cookies.
+
+Then the hub recognizes the trusted loopback proxy, downgrades it to remote
+Pairing Token auth, and still keeps loopback-only admin routes blocked from the
+proxied browser. Without trusted-proxy configuration, a loopback proxy request
+with a non-loopback `Host` is treated as a DNS-rebinding attempt and rejected
+with HTTP 403; rewriting `Host` to `127.0.0.1:8787` causes loopback admin trust
+or cookie `Origin` mismatch (HTTP 403).
+
+A reverse proxy connecting from a **non-loopback** peer IP (for example a
+separate proxy host or container bridge IP, never `127.0.0.1` on host
+networking) already lands in the remote auth branch and does not need trusted
+proxy hosts, but it MUST still:
+
+1. Preserve the public `Host` header matching the browser's `Origin`.
+2. Send `X-Forwarded-Proto: https` so the hub emits `Secure` pairing cookies.
+
+Never rewrite `Host` to `127.0.0.1:8787`; `validate_cookie_csrf()` compares
+`Origin` against the preserved `Host`, so every cookie-authenticated
+`POST`/`PATCH`/`DELETE` would return HTTP 403.
 
 ### Alternative: trusted LAN binding
 
@@ -301,8 +356,10 @@ The default port mapping is `127.0.0.1:8787:8787` (host loopback only). For
 direct Pairing Token access from a phone or TV on Tailscale or a trusted LAN,
 update the `ports:` mapping in `compose.yaml` to bind `<tailscale-ip>:8787:8787`
 or `0.0.0.0:8787:8787` (firewalled to `lo` and `tailscale0` / trusted LAN) —
-never expose it to the public internet. See Section 2 for why naive localhost
-proxying to `127.0.0.1:8787` breaks loopback and CSRF checks.
+never expose it to the public internet. See Section 2 for direct tailnet/LAN
+binding or for HTTPS through a configured trusted loopback proxy (such as
+`tailscale serve` with `HUB_PUBLIC_URL` when the container sees loopback peers,
+for example with `network_mode: host`).
 
 ### NVIDIA GPU deployment
 
@@ -473,10 +530,11 @@ deletions and backdated items with Proton.
   the hub user/uid `10001` in containers. Never commit `.env`, session files, or
   pairing data. Use full-disk encryption.
 - **Use HTTPS for browser pairing cookies when proxying.** Behind a compliant
-  non-loopback TLS reverse proxy setting `X-Forwarded-Proto: https`, the
-  `HttpOnly` pairing cookie is also marked `Secure`. Over Tailscale WireGuard
-  directly, traffic is encrypted at the tunnel layer even when accessed over
-  `http://<tailscale-ip>:8787`.
+  TLS reverse proxy (including a configured trusted loopback proxy such as
+  `tailscale serve` with `HUB_PUBLIC_URL`) setting `X-Forwarded-Proto: https`,
+  the `HttpOnly` pairing cookie is also marked `Secure`. Over Tailscale
+  WireGuard directly, traffic is encrypted at the tunnel layer even when
+  accessed over `http://<tailscale-ip>:8787`.
 - **Manage paired devices.** Revoke unused devices from **Settings → Paired
   Devices → Revoke**; **Unpair** clears cookies and revokes the calling device.
   PINs are single-use, short-lived, rate-limited, and stored only as hashes.

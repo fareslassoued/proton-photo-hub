@@ -7,6 +7,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Trusted loopback reverse-proxy HTTPS (`HUB_PUBLIC_URL`, `HUB_TRUSTED_PROXY_HOSTS`):**
+  supports running behind `tailscale serve` or a local TLS proxy while strictly
+  downgrading proxied loopback requests to Pairing Token auth, enforcing
+  `Secure` cookies and proxy-aware CSRF checks, failing closed on unexpected
+  forwarding headers on direct loopback, and resolving rate-limit IPs from the
+  rightmost valid `X-Forwarded-For` entry. Adds `public_url` to
+  `GET /api/v1/pairing/devices` and `pair_url` (`<hub_url>/#pair=<pin>`) to
+  `POST /api/v1/pairing/pins`.
+- **Installable Smartphone PWA & shell-only service worker:** adds
+  `manifest.webmanifest`, brand SVG/PNG icons (including maskable and Apple
+  touch icons), Apple/mobile web app meta tags, `sw.js` (strictly bypassing
+  `/api/`, non-GET, and cross-origin requests and caching only HTML shell and
+  static assets), `beforeinstallprompt` **Install app** action, `pph-*` cache
+  cleanup on **Unpair**, and explicit MIME/`Cache-Control` headers in FastAPI.
+- **Local SVG QR pairing & optional scanner:** renders QR codes client-side as
+  zero-network SVG in Settings with an editable **Hub URL for QR** input and
+  copyable pairing link; adds automatic `#pair=<6-digit>` hash extraction
+  (immediately stripped via `history.replaceState` with 1-tap confirmation) and
+  an optional `BarcodeDetector` + `getUserMedia` **Scan QR code** flow with
+  reliable camera track cleanup.
+- **Mobile-first responsive layout & touch Lightbox:** repositions the single
+  primary `<nav>` as a fixed bottom tab bar with inline SVG icons and safe-area
+  insets at `<= 720px`, uses a 3-column photo grid and `16px` zoom-safe inputs
+  at `<= 640px`, and adds a full-screen mobile Lightbox with swipe-down dismiss
+  guarded against scrolling and multi-touch gestures.
+- **Docs & deployment:** updated `.env.example`, `compose.yaml`, `README.md`,
+  `docs/deployment.md`, and `AGENTS.md` with the `tailscale serve` HTTPS recipe
+  and trusted-proxy contract.
+
 ## [0.2.0] - 2026-12-26
 
 ### Added

@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import * as api from "../api/client";
+import { buildQrSvgModel } from "../utils/qr";
 
 function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
@@ -35,6 +36,10 @@ export function SettingsPage() {
   const [devices, setDevices] = useState<api.PairedDevice[]>([]);
   const [isLanClient, setIsLanClient] = useState(false);
   const [pinInfo, setPinInfo] = useState<api.PairingPinResponse | null>(null);
+  const [qrHubUrl, setQrHubUrl] = useState("");
+  const [copiedPairUrl, setCopiedPairUrl] = useState(false);
+  const copyResetTimerRef = useRef<number | null>(null);
+  const qrHubUrlTouchedRef = useRef(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [isSyncing, setIsSyncing] = useState(false);
   const [syncSummary, setSyncSummary] = useState<string | null>(null);
@@ -78,6 +83,12 @@ export function SettingsPage() {
         const devicesData = await api.listPairedDevices();
         setDevices(devicesData.devices);
         setIsLanClient(false);
+        const suggestedHubUrl =
+          devicesData.public_url ||
+          (typeof window !== "undefined" ? window.location.origin : "");
+        if (suggestedHubUrl && !qrHubUrlTouchedRef.current) {
+          setQrHubUrl(suggestedHubUrl);
+        }
       } catch (err) {
         const isForbidden =
           (err instanceof api.ApiError && err.status === 403) ||
@@ -85,6 +96,9 @@ export function SettingsPage() {
         if (isForbidden) {
           setDevices([]);
           setIsLanClient(true);
+          if (typeof window !== "undefined" && !qrHubUrlTouchedRef.current) {
+            setQrHubUrl(window.location.origin);
+          }
         } else {
           throw err;
         }
@@ -232,9 +246,39 @@ export function SettingsPage() {
   }
 
   async function handleGeneratePin() {
-    const res = await api.createPairingPin(window.location.origin);
-    setPinInfo(res);
-    setNowMs(Date.now());
+    setError(null);
+    if (copyResetTimerRef.current !== null) {
+      window.clearTimeout(copyResetTimerRef.current);
+      copyResetTimerRef.current = null;
+    }
+    setCopiedPairUrl(false);
+    const hubUrl = qrHubUrl.trim() || window.location.origin;
+    try {
+      const res = await api.createPairingPin(hubUrl);
+      setPinInfo(res);
+      setNowMs(Date.now());
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to generate pairing PIN");
+    }
+  }
+
+  async function handleCopyPairUrl() {
+    if (!pairUrl || typeof navigator === "undefined" || !navigator.clipboard?.writeText) {
+      return;
+    }
+    try {
+      await navigator.clipboard.writeText(pairUrl);
+    } catch {
+      return;
+    }
+    setCopiedPairUrl(true);
+    if (copyResetTimerRef.current !== null) {
+      window.clearTimeout(copyResetTimerRef.current);
+    }
+    copyResetTimerRef.current = window.setTimeout(() => {
+      setCopiedPairUrl(false);
+      copyResetTimerRef.current = null;
+    }, 2000);
   }
 
   async function handleRevoke(deviceId: number) {
@@ -242,7 +286,27 @@ export function SettingsPage() {
     await load();
   }
 
+  useEffect(() => {
+    return () => {
+      if (copyResetTimerRef.current !== null) {
+        window.clearTimeout(copyResetTimerRef.current);
+      }
+    };
+  }, []);
+
   const running = Boolean(syncStatus?.is_running || isSyncing);
+  const pairUrl = pinInfo
+    ? pinInfo.pair_url ||
+      `${pinInfo.qr_payload.hub_url.replace(/\/+$/, "")}/#pair=${pinInfo.pin}`
+    : "";
+  const qrModel = useMemo(() => {
+    if (!pairUrl) return null;
+    try {
+      return buildQrSvgModel(pairUrl);
+    } catch {
+      return null;
+    }
+  }, [pairUrl]);
 
   return (
     <section className="page">
@@ -434,12 +498,53 @@ export function SettingsPage() {
           </button>
         </div>
 
+        <div style={{ display: "flex", flexDirection: "column", gap: "0.3rem" }}>
+          <label htmlFor="pairing-hub-url" className="muted">
+            Hub URL for QR
+          </label>
+          <input
+            id="pairing-hub-url"
+            type="text"
+            value={qrHubUrl}
+            disabled={isLanClient}
+            placeholder="https://your-hub.example"
+            onChange={(event) => {
+              qrHubUrlTouchedRef.current = true;
+              setQrHubUrl(event.target.value);
+            }}
+          />
+        </div>
+
         {pinInfo && (
-          <div style={{ display: "flex", flexDirection: "column", gap: "0.5rem" }}>
+          <div className="pairing-qr-details">
             <div>
               One-time PIN: <strong style={{ fontSize: "1.4rem", letterSpacing: "0.18em" }}>{pinInfo.pin}</strong>
             </div>
             <div className="muted">{formatCountdown(pinInfo.expires_at, nowMs)}</div>
+            {qrModel && (
+              <svg
+                className="pairing-qr-svg"
+                role="img"
+                aria-label="Pairing QR code"
+                viewBox={`0 0 ${qrModel.size} ${qrModel.size}`}
+                width={200}
+                height={200}
+                shapeRendering="crispEdges"
+              >
+                <rect width={qrModel.size} height={qrModel.size} fill="#ffffff" />
+                <path d={qrModel.path} fill="#0f1117" />
+              </svg>
+            )}
+            <div className="pairing-url-row">
+              <code className="pairing-pair-url">{pairUrl}</code>
+              <button
+                type="button"
+                className="secondary"
+                onClick={() => void handleCopyPairUrl()}
+              >
+                {copiedPairUrl ? "Copied!" : "Copy link"}
+              </button>
+            </div>
             <pre className="qr-payload">{JSON.stringify(pinInfo.qr_payload, null, 2)}</pre>
           </div>
         )}
